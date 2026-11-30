@@ -52,15 +52,14 @@ You gave SAI Corp control over a dedicated server's lifecycle.
 * Halted and restarted the server through the tenant API, checking both requested and actual power
 * Optionally released the instance and verified that its host returned to available inventory
 
-=== Module 5: Metering and Billing
+=== Module 5: Metering Cloud Resources
 
-You connected platform usage to a billing system.
+You looked at the usage that the platform measures.
 
-* Traced usage from fulfillment through the metering service and Kafka heartbeats to the adapter
-* Enabled the `metering-m360-adapter` with a Kubernetes Secret and Helm values
-* Verified the integration through the adapter logs and the Monetize360 Usage API
-* Found usage events in the Magent Usage & Metering pages
-* Optionally recovered an adapter that was stuck behind a Kafka backlog
+* Found the route of the metering echo adapter and checked its health
+* Read the metering events for the whole platform
+* Filtered the events by `resource_id` to follow one VM, cluster, or server
+* Learned that the echo adapter is a test tool that keeps events in memory only
 
 === Optional Module 6: Exploring the Red Hat cloud extensions Platform
 

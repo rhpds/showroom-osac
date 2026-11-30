@@ -22,7 +22,7 @@ By the end of this workshop, you'll have the hands-on skills to run Red Hat clou
 * Provision virtual machines, hosted OpenShift clusters, and dedicated servers through the service catalog → *deliver VMaaS, CaaS, and BMaaS workloads to tenants on demand*
 * Verify tenant readiness and workload access → *confirm that tenant users can use their provisioned services with the intended permissions*
 
-The core path is *Module 1: Tenant Onboarding*, *Module 2: VMaaS*, *Module 3: CaaS*, and *Module 4: BMaaS*, and *Module 5: Metering and Billing*. Start with xref:module-01-tenant-management.adoc[Module 1]; its tenant and users are prerequisites for the workload modules.
+The core path is *Module 1: Tenant Onboarding*, *Module 2: VMaaS*, *Module 3: CaaS*, *Module 4: BMaaS*, and *Module 5: Metering Cloud Resources*. Start with xref:module-01-tenant-management.adoc[Module 1]; its tenant and users are prerequisites for the workload modules.
 
 *Optional Module 6: Platform Exploration* examines the architecture, Keycloak, Kafka, and platform health. It is fully optional: skip it and go directly to the conclusion whenever you finish the core modules.
 
