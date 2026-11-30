@@ -5,27 +5,27 @@
 
 toc::[]
 
-Sovereign Cloud Corp has signed a new government agency client: SAI Corp. The agency needs a fully isolated tenant on the platform with federated single sign-on through their corporate identity provider. Their IT administrator, Alice, needs tenant-admin authority to manage projects and team access. Their analyst, Bob, needs read-only access to a specific project.
+Sovereign Cloud Corp has signed its first government agency client, SAI Corp. The agency needs an isolated tenant and federated single sign-on (SSO) through its corporate identity provider (IdP). Alice, its IT administrator, needs to manage projects and team access. Bob, an analyst, needs read-only access to one project.
 
-In this module, you onboard SAI Corp as a tenant using the `osac` CLI, configure SSO federation through a Keycloak realm acting as the corporate identity provider, and prove that role-based access control enforces the right boundaries — a project member has authority inside their project and none over the tenant or anyone else's projects.
+You'll onboard SAI Corp in the web UI, configure a Keycloak realm as its corporate IdP, and use the `osac` CLI to verify which resources each user can access.
 
 == Learning objectives
 
 By the end of this module, you'll be able to:
 
-* Create a tenant and verify automatic Keycloak organization and namespace provisioning
+* Create a tenant and verify that the platform provisions its Keycloak organization and namespace
 * Configure an external identity provider for federated SSO
-* Onboard users through SSO and understand JIT user provisioning
+* Onboard users through SSO and explain how just-in-time (JIT) provisioning creates user records
 * Assign tenant-admin and project viewer roles using RoleBindings and ProjectMemberships
-* Explain how ProjectMemberships scope access to a single project while RoleBindings grant tenant-wide authority, and verify both boundaries are enforced
+* Verify tenant-wide permissions from a RoleBinding and project-scoped permissions from a ProjectMembership
 
 == Exercise 1: Create a tenant and verify onboarding
 
-When a platform administrator creates a tenant in Red Hat cloud extensions, the platform automatically provisions a Keycloak organization, a dedicated namespace, and a break-glass emergency access account. In this exercise, you create the `sai-corp` tenant and verify that all of these resources were provisioned correctly.
+When a platform administrator creates a tenant, Red Hat cloud extensions provisions a Keycloak organization, a dedicated namespace, and a break-glass account for emergency access. Create the `sai-corp` tenant and verify those resources.
 
 === Steps
 
-. Switch to the *Terminal* tab and log in to the OpenShift cluster as the cluster administrator. You will use this connection to verify the resources created during onboarding:
+. In the *Terminal* tab, log in to OpenShift as the cluster administrator. You'll use this connection to verify the resources the platform creates:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -35,14 +35,14 @@ oc login {openshift_api_url} \
   --insecure-skip-tls-verify
 ----
 
-. Create a directory to collect various YAML files used in this workshop:
+. Create a directory for the YAML files you'll use in the workshop:
 +
 [source,role=execute]
 ----
 mkdir -p ${HOME}/yaml
 ----
 
-. Log in to the *Red Hat cloud extensions* platform *internal* fulfillment API as the *platform administrator*:
+. Log in to the internal fulfillment API as the Red Hat cloud extensions platform administrator:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -59,23 +59,23 @@ osac --config $HOME/admin \
 +
 [TIP]
 ====
-`--config $HOME/admin` tells the `osac` CLI to store the platform administrator's credentials in a separate configuration file. This allows you to log in as other users later without overwriting the admin credentials. And later you can switch between users by specifying `--config $HOME/admin` or `--config $HOME/user` on the command line.
+The `--config $HOME/admin` option stores the platform administrator's credentials separately. Use a different configuration path for each user so you can switch identities without signing in again.
 ====
 
 . Switch to the *Red Hat cloud extensions* tab on the right.
-. Sign in as the platform administrator with username `{osac_admin_user}` and password `{osac_admin_password}`. If another user is already signed in, sign out first.
-. Navigate to *Administration* -> *Tenants*.
-. Create a new tenant named `sai-corp`. There are no other parameters except for the name.
+. If another user is signed in, sign out. Sign in as the platform administrator with username `{osac_admin_user}` and password `{osac_admin_password}`.
+. Navigate to menu:Administration[Tenants].
+. Create a tenant named `sai-corp`. Leave the other fields unchanged.
 +
 [IMPORTANT]
 ====
-Copy and save the break-glass password now. It is displayed only during tenant creation and cannot be retrieved later.
+Copy and save the break-glass password now. The UI displays it only during tenant creation.
 ====
 
-. The Tenant should show `Synced` within a few seconds of creation.
+. Confirm that the tenant shows `Synced`. This can take a few seconds.
 
 . Switch to the *Terminal* tab.
-. Verify the break-glass user was provisioned:
+. Verify that the platform created the break-glass user:
 +
 [source,role=execute]
 ----
@@ -91,7 +91,7 @@ osac --config $HOME/admin get tenant sai-corp -o json | jq '.spec.break_glass_cr
 }
 ----
 
-. Verify that Red Hat cloud extensions automatically created a Keycloak organization for the tenant:
+. Verify that the platform created a Keycloak organization for the tenant:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -116,35 +116,31 @@ curl -sk -H "Authorization: Bearer ${KC_TOKEN}" \
 ]
 ----
 +
-You should see the `sai-corp` organization with `enabled: true`.
+Look for the `sai-corp` organization with `enabled: true`.
 
-. Confirm the tenant namespace was created on the cluster:
+. Confirm that the cluster contains the tenant namespace:
 +
 [source,role=execute]
 ----
 oc get ns sai-corp
 ----
 +
-The namespace should show `Active` status.
+The namespace should show `Active`.
 
 == Exercise 2: Set up a corporate identity provider
 
-SAI Corp employees need to authenticate through their corporate identity provider rather than receiving individual platform passwords.
+SAI Corp employees need to sign in through their corporate identity provider. The lab already uses the Keycloak `osac` realm as the platform identity provider. Create a second realm to simulate SAI Corp's IdP, then register it with Red Hat cloud extensions for federated sign-in.
 
-On this lab environment, Red Hat cloud extensions is already using Keycloak as the platform identity provider (realm `osac`).
-
-In this exercise, you create another Keycloak realm that simulates SAI Corp's corporate IdP, then register it with Red Hat cloud extensions so the platform can federate authentication.
-
-You create two users, *Alice* and *Bob*, in the SAI Corp realm. Alice will later be the tenant administrator, and Bob will be a project viewer. For the purposes of this exercise, both users will have the same password, `{osac_user_password}`.
+Create two users in the SAI Corp realm, Alice and Bob. In this lab, both use the password `{osac_user_password}`.
 
 === Set up Keycloak
 
 [NOTE]
 ====
-This exercise uses the Keycloak REST API via the `curl` command to create Keycloak realms, clients, and users. You could also use the Keycloak admin console, but for the purposes of this exercise the CLI is faster and more repeatable.
+Use the Keycloak REST API with `curl` to create the realm, OIDC client, and users.
 ====
 
-. Obtain a Keycloak admin token:
+. Obtain a Keycloak administrator access token:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -156,7 +152,7 @@ echo
 echo "Token obtained: ${KC_TOKEN:0:20}..."
 ----
 
-. Create the `sai-corp-idp` realm to simulate SAI Corp's corporate identity provider:
+. Create the `sai-corp-idp` realm to represent SAI Corp's corporate IdP:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -172,7 +168,7 @@ curl -sk -X POST "{osac_keycloak_url}/admin/realms" \
 +
 Expected: `HTTP 201` (created) or `HTTP 409` (already exists).
 
-. Extend the realm's session limits to 24 hours. Keycloak's defaults end a login session after 30 minutes without activity and after 10 hours in total. Later modules include long waits, for example while a cluster provisions, and the default idle limit would log Alice and Bob out in the middle of them. The `osac` realm that Red Hat cloud extensions uses is already set to the same 24-hour values:
+. Extend the realm's session limits to 24 hours so users stay signed in during provisioning waits. Keycloak's default limits are 30 minutes of inactivity and 10 hours total. The platform's `osac` realm already uses 24-hour limits:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -198,9 +194,9 @@ Update session limits: HTTP 204
 }
 ----
 +
-The values are in seconds; `86400` is 24 hours.
+The values are in seconds. A value of `86400` equals 24 hours.
 
-. Create an OIDC client in the `sai-corp-idp` realm for Red Hat cloud extensions federation:
+. Create an OpenID Connect (OIDC) client in the `sai-corp-idp` realm for identity federation:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -221,7 +217,7 @@ curl -sk -X POST "{osac_keycloak_url}/admin/realms/sai-corp-idp/clients" \
 +
 Expected: `HTTP 201` (created) or `HTTP 409` (already exists).
 
-. Create user `alice` in the Sai corporate IdP realm:
+. Create the `alice` user in the SAI Corp realm:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -239,7 +235,7 @@ curl -sk -X POST "{osac_keycloak_url}/admin/realms/sai-corp-idp/users" \
   }' -w "Create alice: HTTP %\{http_code}\n" -o /dev/null
 ----
 
-. Create user `bob` in the Sai corporate IdP realm:
+. Create the `bob` user in the SAI Corp realm:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -257,24 +253,18 @@ curl -sk -X POST "{osac_keycloak_url}/admin/realms/sai-corp-idp/users" \
   }' -w "Create bob: HTTP %\{http_code}\n" -o /dev/null
 ----
 
-=== Register the new Identity Provider with Red Hat cloud extensions
+=== Register the identity provider
 
-. Switch back to the *Red Hat cloud extensions* tab on the right.
-. Log out of the platform if you are logged in as platform admin (`{osac_admin_user}`).
-. Now log into the Red Hat cloud extensions platform as the the *SAI Corp break glass user*.
+. Switch back to the *Red Hat cloud extensions* tab.
+. Sign out of the platform administrator session if it's still active.
+. Sign in as `sai-corp-osac-break-glass` with the password you saved when you created the tenant.
 +
-Use the *break glass credentials* that you saved when you created the tenant.
-+
-Your user should be `sai-corp-osac-break-glass`.
-+
-You will be prompted to change your password.
-+
-While you can change it to anything you want the rest of the lab will be using `{osac_user_password}` so it is recommended to change it to that value for consistency.
+When prompted, change the password to `{osac_user_password}`. The CLI command below uses that value.
 
-. Once logged in you should already be on the *Identity Providers* page.
-. Before you can continue you need to create a `Secret` with the client secret to be used for Keycloak.
+. Confirm that the *Identity Providers* page opens.
+. Before registering the provider, create a secret for the OIDC client.
 +
-Switch to the *Terminal* tab and log in as the `sai-corp-osac-break-glass` user:
+Switch to the *Terminal* tab and log in as the break-glass user:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -287,9 +277,7 @@ osac --config $HOME/breakglass \
   {osac_fulfillment_internal_api_url}
 ----
 
-. The Client secret must be stored in a secret of type `value` in Red Hat cloud extensions.
-+
-Create a secret named `sai-corp-oidc-secret` in the `sai-corp` tenant namespace with the OIDC client secret:
+. Create a secret of type `value` named `idp-client-secret` in the `sai-corp` tenant to store the OIDC client secret:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -298,7 +286,7 @@ echo -n osac-demo-secret | osac --config $HOME/breakglass \
   --type value --from-file=value=-
 ----
 +
-.Expected Output
+.Sample output
 ----
 Created secret 'idp-client-secret' (ID: 01a0ce65-e2dc-7860-97e2-c1192478de8d).
 ----
@@ -325,16 +313,17 @@ metadata:
 type: SECRET_TYPE_VALUE
 ----
 
-. Now switch back to the *Red Hat cloud extensions* tab and create a new identity provider with the following properties:
+. Switch back to the *Red Hat cloud extensions* tab and create an identity provider with these settings:
++
 * *Name*: `sai-corp`
 * *Title*: `SAI Corp Corporate SSO`
 * *Client ID*: `osac-federation`
-* *Client Secret*: Select `idp-client-secret` from the dropdown
+* *Client Secret*: Select `idp-client-secret` from the list
 * *Issuer*: `{osac_keycloak_url}/realms/sai-corp-idp`
 * *Authorization URL*: `{osac_keycloak_url}/realms/sai-corp-idp/protocol/openid-connect/auth`
 * *Token URL*: `{osac_keycloak_url}/realms/sai-corp-idp/protocol/openid-connect/token`
 
-. The identity provider should reach `Ready` status within a few seconds. If it does not, check the logs of the `fulfillment` pod in the `osac` namespace for errors.
+. Wait for the identity provider to reach `Ready`. If it stays in another state, check the fulfillment pod logs in the `osac` namespace.
 
 . Switch to the *Terminal* tab and verify the identity provider reaches `Ready` status:
 +
@@ -352,23 +341,23 @@ osac --config $HOME/breakglass get identityprovider sai-corp --output yaml | gre
 
 == Exercise 3: Onboard tenant users via SSO
 
-With the corporate identity provider configured, SAI Corp employees can now authenticate through federated SSO. In this exercise, Alice and Bob log in for the first time using the device flow. Each login automatically adds them to the SAI Corp Keycloak organization. You also trigger JIT (just-in-time) user provisioning by making an API call after each login.
+Alice and Bob will sign in for the first time using device flow. Each sign-in adds the user to the SAI Corp Keycloak organization. An API call after sign-in creates the corresponding user record in Red Hat cloud extensions.
 
 [NOTE]
 ====
-The `osac whoami` command reads the local JWT token only — it does not contact the server. To create an OSAC user record, you must make at least one real API call (such as `osac get projects`) after logging in.
+The `osac whoami` command reads the local JSON Web Token (JWT). To trigger JIT user provisioning on the server, run an API command such as `osac get projects` after sign-in.
 ====
 
 [WARNING]
 ====
-When the instructions below ask for a new *incognito/private* browser window, they mean that literally. *Close* your previous incognito window and open a new one for each device flow login. A cached browser session may use the wrong identity even if you open a new tab in that window.
+Start each device flow sign-in in a fresh private browser window. Close any existing private windows first so Keycloak starts a new session for the intended user.
 ====
 
 === Steps
 
 ==== Onboard Alice
 
-. Start the device flow login for *Alice*:
+. Start device flow sign-in for Alice:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -379,26 +368,21 @@ osac --config $HOME/alice \
   --flow device
 ----
 +
-The organization scope identifies SAI Corp before Alice has a local account, so Keycloak can display its federated SSO provider.
+The organization scope identifies SAI Corp before Alice has a local account. Keycloak uses this scope to show the agency's federated identity provider.
 +
-The CLI displays a URL and a one-time code. Complete the login in your browser (not the Showroom interface):
+The CLI displays a verification URL and a one-time code. Use them to sign in from your browser:
 +
-.. Copy the URL displayed in the terminal
-.. Open a new *incognito/private* browser window
-.. Paste the URL and press kbd:[Enter]
-.. Enter the code that the `osac login` command printed
-.. On the login page, enter `alice`, then click *Sign In*
-.. On the next login page, click *SAI Corp Corporate SSO* (the federated identity provider) at the bottom.
-.. Enter username `alice` and password `{osac_user_password}`, then click *Sign In*
-.. Approve the device authorization if prompted
-.. Return to the terminal — you should see `Authentication succeeded`
-+
-[IMPORTANT]
-====
-Always use a fresh incognito window for each device flow login. A cached browser session may use the wrong identity.
-====
+.. Copy the verification URL from the terminal.
+.. Open a fresh private browser window.
+.. Paste the URL and press kbd:[Enter].
+.. Enter the one-time code.
+.. On the sign-in page, enter `alice` and click *Sign In*.
+.. On the next page, click *SAI Corp Corporate SSO*.
+.. Enter username `alice` and password `{osac_user_password}`, then click *Sign In*.
+.. Approve device authorization if prompted.
+.. Return to the terminal and look for `Authentication succeeded`.
 
-. Back in the terminal, confirm Alice's identity:
+. In the terminal, confirm Alice's identity:
 +
 [source,role=execute]
 ----
@@ -412,7 +396,7 @@ Tenant: sai-corp
 Roles: offline_access, uma_authorization, default-roles-my realm
 ----
 
-. Trigger JIT user provisioning by making an API call:
+. Make an API call to trigger JIT provisioning:
 +
 [source,role=execute]
 ----
@@ -426,9 +410,9 @@ shared    -         -        -     -      ACTIVE
 sai-corp  -         -        -     -      ACTIVE
 ----
 +
-This creates Alice's OSAC user record on the server. Without this call, Alice would exist only in Keycloak but not in the Red Hat cloud extensions user directory.
+This call creates Alice's user record in Red Hat cloud extensions.
 
-. Check if Alice can list users (this requires tenant-admin authority):
+. Try listing tenant users as Alice. Expect a permission error because Alice does not yet have the tenant administrator role:
 +
 [source,role=execute]
 ----
@@ -443,7 +427,7 @@ Error: rpc error: code = PermissionDenied desc = permission denied
 
 ==== Onboard Bob
 
-. Start the device flow login for Bob:
+. Start device flow sign-in for Bob:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -454,22 +438,17 @@ osac --config $HOME/bob \
   --flow device
 ----
 +
-Complete the login in a *fresh incognito* window:
+Complete the sign-in in a fresh private browser window:
 +
-.. Copy the URL displayed in the terminal
-.. Open a new *incognito/private* browser window
-.. Paste the URL and press kbd:[Enter]
-.. Enter the code that the `osac login` command printed
-.. On the login page, enter `bob`, then click *Sign In*
-.. On the next login page, click *SAI Corp Corporate SSO* (the federated identity provider) at the bottom.
-.. Enter username `bob` and password `{osac_user_password}`, then click *Sign In*
-.. Approve the device authorization if prompted
-.. Return to the terminal — you should see `Authentication succeeded`
-+
-[IMPORTANT]
-====
-Always use a fresh incognito window for each device flow login. A cached browser session may use the wrong identity.
-====
+.. Copy the verification URL from the terminal.
+.. Open a fresh private browser window.
+.. Paste the URL and press kbd:[Enter].
+.. Enter the one-time code.
+.. On the sign-in page, enter `bob` and click *Sign In*.
+.. On the next page, click *SAI Corp Corporate SSO*.
+.. Enter username `bob` and password `{osac_user_password}`, then click *Sign In*.
+.. Approve device authorization if prompted.
+.. Return to the terminal and look for `Authentication succeeded`.
 
 . Confirm Bob's identity:
 +
@@ -485,7 +464,7 @@ Tenant: sai-corp
 Roles: offline_access, uma_authorization, default-roles-my realm
 ----
 
-. Trigger JIT provisioning for bob:
+. Make an API call to trigger JIT provisioning for Bob:
 +
 [source,role=execute]
 ----
@@ -499,7 +478,7 @@ shared    -         -        -     -      ACTIVE
 sai-corp  -         -        -     -      ACTIVE
 ----
 
-. Verify both users are now members of the SAI Corp Keycloak organization:
+. Verify that both users belong to the SAI Corp Keycloak organization:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -516,7 +495,7 @@ curl -sk -H "Authorization: Bearer ${KC_TOKEN}" \
   | jq '[.[].username]'
 ----
 +
-You should see `alice`, `bob`, and the break-glass account in the list.
+Look for `alice`, `bob`, and the break-glass account.
 +
 .Sample output
 [source]
@@ -530,21 +509,22 @@ You should see `alice`, `bob`, and the break-glass account in the list.
 
 == Exercise 4: Assign roles and manage projects
 
-Alice needs tenant-admin authority to manage SAI Corp's projects and team access. Bob needs viewer access to a specific project. In this exercise, you assign roles using the platform's RoleBinding and ProjectMembership resources, then create a project and grant Bob read-only access.
+Grant Alice tenant-wide administrative access with a RoleBinding. Then, as Alice, create a project and give Bob read-only access with a ProjectMembership.
 
 === Steps
 
-==== Assign Alice as tenant admin
+==== Assign Alice the tenant administrator role
 
-. Select the *Red Hat cloud extensions* tab on the right. You should still be logged in as the *break-glass user*.
-. Navigate to *Role Bindings* and click *Create Role Binding*.
-. Create the role binding with the following properties:
+. Select the *Red Hat cloud extensions* tab. Confirm that you're signed in as the break-glass user.
+. Open *Role Bindings* and click *Create Role Binding*.
+. Enter the following settings:
++
 * *Name*: `sai-corp-tenant-admin-binding`
 * *Users*: Select `alice`
 * *Role*: `Tenant Administrator`
-. Click *Create*. The RoleBinding should reach `Ready` status within a few seconds.
+. Click *Create*. The role binding should reach `Ready` within a few seconds.
 
-. As platform administrator, verify the RoleBinding is ready:
+. As the platform administrator, verify that the role binding is ready:
 +
 [source,role="execute"]
 ----
@@ -564,18 +544,18 @@ osac --config $HOME/admin \
   state: ROLE_BINDING_STATE_READY
 ----
 +
-Expected: state `ROLE_BINDING_STATE_READY`, role `tenant-admin`.
+Confirm that the state is `ROLE_BINDING_STATE_READY` and the role is `tenant-admin`.
 
-==== Verify Alice's tenant-admin access
+==== Verify Alice's tenant administrator access
 
-. Confirm Alice now has the `tenant-admin` role:
+. Check Alice's roles:
 +
 [source,role="execute"]
 ----
 osac --config $HOME/alice whoami
 ----
 +
-Expected output includes `tenant-admin` in the Roles list:
+Confirm that the roles include `tenant-admin`:
 +
 ----
 Logged in as: alice
@@ -583,7 +563,7 @@ Tenant: sai-corp
 Roles: tenant-admin, offline_access, uma_authorization, default-roles-my realm
 ----
 
-. Verify Alice can now list users (this requires `tenant-admin` authority):
+. Verify that Alice can now list tenant users:
 +
 [source,role="execute"]
 ----
@@ -592,7 +572,7 @@ osac --config $HOME/alice get users
 +
 You should see both `alice` and `bob` in the user list.
 
-==== Create a project and add Bob as viewer
+==== Create a project and give Bob viewer access
 
 . Create a project for SAI Corp:
 +
@@ -635,7 +615,7 @@ sai-corp  -         -        -                          -                       
 sai-corp  -         -        sai-corp-default-project   SAI Corp Default Project  ACTIVE
 ----
 +
-You should see the `sai-corp-default-project` project in `ACTIVE` state. You may also see a row with  no name — this is the tenant root project, created automatically with the tenant. This is normal. And the `shared` project is a system project that is always present.
+Look for `sai-corp-default-project` in the `ACTIVE` state. The unnamed row represents the tenant root project, which the platform creates automatically. The `shared` project is a built-in project.
 
 . Grant Bob `viewer` access to the project using a `ProjectMembership`:
 +
@@ -670,8 +650,7 @@ osac --config $HOME/alice \
   get projectmemberships
 ----
 +
-Expected output:
-+
+.Sample output
 ----
 TENANT    ...  STATE  PROJECT  USERS     ROLE
 sai-corp  ...  READY  default  <bob-id>  VIEWER
@@ -679,42 +658,34 @@ sai-corp  ...  READY  default  <bob-id>  VIEWER
 
 == Exercise 5: Verify the limits of Bob's access
 
-The real proof of multi-tenancy is enforcement. Bob's ProjectMembership gives him genuine authority *inside* `sai-corp-default-project` — that is what a membership is for. What it does not give him is authority over the tenant, or any reach into projects he is not a member of.
-
-In this exercise you probe both of those boundaries: Bob attempts tenant-level operations that only a RoleBinding can grant, and then tries to reach a project Alice keeps him out of.
-
-[IMPORTANT]
-====
-A ProjectMembership is not a reduced form of tenant membership. It is a grant scoped to one project. Operations on the tenant itself — listing users, creating projects, assigning roles — are governed by RoleBindings, and Bob has none.
-====
+Bob's ProjectMembership grants him viewer access to `sai-corp-default-project`. Use his account to verify that tenant administration requires a RoleBinding and that the second project is outside his access scope.
 
 === Steps
 
-==== Bob cannot administer the tenant
+==== Verify Bob's tenant permissions
 
-. Confirm Bob's identity — note that `tenant-admin` does not appear in the roles:
+. Confirm Bob's identity. His roles should omit `tenant-admin`:
 +
 [source,role="execute"]
 ----
 osac --config $HOME/bob whoami
 ----
 +
-Expected output:
-+
+.Sample output
 ----
 Logged in as: bob
 Tenant: sai-corp
 Roles: offline_access, uma_authorization, default-roles-my realm
 ----
 
-. Bob can see the project he is a member of:
+. List the projects Bob can see:
 +
 [source,role="execute"]
 ----
 osac --config $HOME/bob get projects
 ----
 +
-.Example output
+.Sample output
 ----
 TENANT    DELETING  PROJECT  NAME                       TITLE                     STATE
 shared    -         -        -                          -                         ACTIVE
@@ -722,22 +693,21 @@ sai-corp  -         -        -                          -                       
 sai-corp  -         -        sai-corp-default-project   SAI Corp Default Project  ACTIVE
 ----
 
-. Bob cannot list the tenant's users:
+. Try to list tenant users as Bob:
 +
 [source,role="execute"]
 ----
 osac --config $HOME/bob get users
 ----
 +
-Expected output:
-+
+.Sample output
 ----
 Error: rpc error: code = PermissionDenied desc = permission denied
 ----
 +
-This is the same command, and the same error, that Alice hit in Exercise 3 before she had a RoleBinding. The RoleBinding is the only thing that changed for her — and Bob never received one.
+Alice received the same error in Exercise 3. The RoleBinding you created in Exercise 4 grants her permission to list users.
 
-. Bob cannot create a project either. Project creation is a tenant-level operation:
+. Try creating a project as Bob. Project creation requires tenant-wide permissions:
 +
 [source,role="execute"]
 ----
@@ -756,17 +726,16 @@ EOF
 osac --config $HOME/bob create -f ${HOME}/yaml/bob-project.yaml
 ----
 +
-Expected output:
-+
+.Sample output
 ----
 Error: rpc error: code = PermissionDenied desc = permission denied
 ----
 
-==== Bob cannot reach a project he is not a member of
+==== Verify Bob's project permissions
 
-Membership is per-project. To see that, Alice creates a second project and deliberately leaves Bob out of it.
+As Alice, create a second project to confirm that Bob can view only his assigned project.
 
-. As Alice, create a project with no membership for Bob:
+. Create the restricted project:
 +
 [source,role="execute"]
 ----
@@ -785,7 +754,7 @@ EOF
 osac --config $HOME/alice create -f ${HOME}/yaml/sai-restricted-project.yaml
 ----
 
-. Alice sees both projects:
+. List projects as Alice and confirm both projects appear:
 +
 [source,role="execute"]
 ----
@@ -801,29 +770,28 @@ sai-corp  -         -        sai-corp-default-project      SAI Corp Default Proj
 sai-corp  -         -        sai-corp-restricted-project   SAI Corp Restricted Project  ACTIVE
 ----
 
-. Bob does not. The restricted project is absent from his list:
+. List projects as Bob:
 +
 [source,role="execute"]
 ----
 osac --config $HOME/bob get projects
 ----
 +
-Bob still sees only `sai-corp-default-project` — the project his membership covers.
+Confirm that Bob sees `sai-corp-default-project` only.
 
-. Asking for the restricted project directly does not help:
+. As Bob, try to retrieve the restricted project by name:
 +
 [source,role="execute"]
 ----
 osac --config $HOME/bob get project sai-corp-restricted-project
 ----
 +
-Expected output:
-+
+.Sample output
 ----
 Error: rpc error: code = PermissionDenied desc = permission denied
 ----
 
-. Bob cannot grant himself access either. Creating a ProjectMembership is an administrative operation on the project, and Bob has no authority over a project he is not in:
+. As Bob, try to add yourself to the restricted project. Creating a ProjectMembership requires administrative access:
 +
 [source,role="execute"]
 ----
@@ -843,17 +811,16 @@ EOF
 osac --config $HOME/bob create -f ${HOME}/yaml/bob-self-grant.yaml
 ----
 +
-Expected output:
-+
+.Sample output
 ----
 Error: rpc error: code = PermissionDenied desc = permission denied
 ----
 +
-Access is granted *to* a user by someone with authority, never claimed *by* the user. This is what stops a tenant user from escalating their own privileges.
+The permission error confirms that Bob needs an administrator to grant him access.
 
 ==== Clean up the restricted project
 
-. Alice, as tenant administrator, can delete the project Bob could not even see:
+. As Alice, delete the restricted project:
 +
 [source,role="execute"]
 ----
@@ -864,8 +831,6 @@ osac --config $HOME/alice delete project sai-corp-restricted-project
 ----
 Deleted project 'sai-corp-restricted-project'.
 ----
-+
-This is the contrast that matters: the same operation, denied for Bob and permitted for Alice, decided entirely by what the platform has granted each of them.
 
 == Learning outcomes checkpoint
 
@@ -876,14 +841,14 @@ Review what you completed in this module:
 * [x] Created a secret for the OIDC client
 * [x] Configured a corporate identity provider for federated SSO
 * [x] Onboarded Alice and Bob through device flow login with JIT user provisioning
-* [x] Assigned Alice as tenant-admin using a RoleBinding
+* [x] Granted Alice the tenant administrator role using a RoleBinding
 * [x] Created a project and granted Bob viewer access via ProjectMembership
-* [x] Confirmed the tenant boundary: Bob cannot list users or create projects without a RoleBinding
-* [x] Confirmed the project boundary: Bob cannot see, reach, or grant himself access to a project he is not a member of
+* [x] Verified that listing tenant users and creating projects require tenant-wide permissions
+* [x] Verified that Bob's access is limited to the project in his ProjectMembership
 
 == Solve the module
 
-If you want to skip the exercises and see the final state of the tenant, click the *Solve* button below. This will create the `sai-corp` tenant, configure the identity provider, and assign roles and memberships for Alice and Bob.
+To see the completed tenant configuration, click *Solve*. It creates the tenant, configures the identity provider, and assigns Alice and Bob their roles and access.
 
 ++++
 <div class="solve-button-placeholder" data-module="module-01"></div>
@@ -897,12 +862,6 @@ If you want to skip the exercises and see the final state of the tenant, click t
 
 == Module summary
 
-SAI Corp is now onboarded with full identity federation and role-based access control. Their employees authenticate through their corporate identity provider, and the platform enforces the boundaries between administrators and viewers.
+SAI Corp's users can now sign in through their corporate identity provider. Alice administers the tenant, and Bob can view the resources in his assigned project.
 
-**Key takeaways for Sovereign Cloud Corp:**
-
-* Tenant creation is fully automated — the platform handles Keycloak organization, namespace, and emergency access provisioning in a single operation
-* Identity federation means corporate users never receive platform passwords; authentication flows through their existing IdP
-* RBAC operates at two levels: RoleBindings for tenant-wide authority and ProjectMemberships for project-scoped access. A project membership is a grant scoped to one project, not a weaker form of tenant access — it carries real authority inside that project and none outside it
-* Users cannot grant themselves access. Memberships and RoleBindings are created by someone who already holds authority, which is what prevents privilege escalation
-* The break-glass account provides emergency access when the corporate IdP is unavailable — its password must be saved at creation time
+Continue to xref:module-02-vmaas.adoc[Module 2] to publish a VM catalog item and deploy a virtual machine as Alice.

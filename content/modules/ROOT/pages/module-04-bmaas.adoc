@@ -10,35 +10,33 @@ toc::[]
 ====
 This module uses the `sai-corp` tenant and Alice's tenant administrator role from xref:module-01-tenant-management.adoc[Module 1: Tenant Onboarding and Identity Management]. Complete that module or use its *Solve* button before continuing.
 
-The lab provides Metal3, Ironic, Sushy, and the BMF host's provisioning network. Module 3 is useful background but you do not need to order a CaaS cluster to complete this module.
+The lab provides Metal3, Ironic, Sushy, and the bare-metal fabric host's provisioning network. You can complete this module independently of the hosted cluster in Module 3.
 ====
 
-SAI Corp needs a dedicated server for a workload that must control its own operating system and hardware. As Sovereign Cloud Corp's platform administrator, you will add capacity and publish a bare-metal service offering. Then Alice will order a server, connect to it, and manage its power through the same tenant catalog used for VMs and clusters.
+SAI Corp needs a dedicated server for a workload that requires control of the operating system and hardware. As the platform administrator, you'll register a host and publish a catalog item. As Alice, you'll order a server, connect to it over SSH, and manage its power through the tenant API.
 
-BMaaS provisions an operating system directly onto a registered host. In this RHDP environment, a libvirt VM on the bare-metal fabric (*BMF*) host simulates a physical server. Sushy exposes its Redfish management interface, and Metal3/Ironic inspects and provisions it. On physical hardware, the corresponding interface would be the server's BMC.
-
-Unlike CaaS, a BMaaS order does not create a HyperShift hosted control plane or a worker node. Alice receives a standalone server running Red Hat Enterprise Linux CoreOS (RHCOS).
+BMaaS installs an operating system directly on a registered host. In the Red Hat Demo Platform (RHDP) lab, a libvirt VM on the bare-metal fabric (BMF) host simulates the server. Sushy emulates its Redfish management interface so Metal3 and Ironic can inspect and provision it. Alice's order delivers a standalone server running Red Hat Enterprise Linux CoreOS (RHCOS).
 
 == Learning objectives
 
 By the end of this module, you will be able to:
 
-* Register a separate `BareMetalHost` and wait for Metal3 to make it available
-* Define a hardware profile that selects BMaaS capacity without claiming CaaS hosts
+* Register a dedicated `BareMetalHost` and wait for Metal3 to make it available
+* Define a hardware profile that selects BMaaS hosts
 * Publish a `BareMetalInstanceCatalogItem` backed by the BMaaS provisioning template
-* Order a `BareMetalInstance` as a tenant administrator and connect with an SSH key
+* Order a server as a tenant administrator and connect using an SSH key
 * Halt and restart the instance through the tenant API
-* Release an instance and verify that its host returns to the available inventory
+* Release an instance and verify that the host returns to available inventory
 
-== Exercise 1: Check the environment
+== Exercise 1: Check the lab environment
 
 *Role: Platform administrator*
 
-All commands run in the bastion terminal unless a step explicitly connects to the BMF host.
+Run commands in the bastion terminal unless a step directs you to the BMF host.
 
 === Steps
 
-. Log in as the platform administrator. The private API gives this account access to the `BareMetalInstanceType` resource:
+. Log in as the platform administrator. Use the internal fulfillment API to access the `BareMetalInstanceType` resource:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -50,7 +48,7 @@ osac --config "$HOME/admin" login --insecure --private \
   "{osac_fulfillment_internal_api_url}"
 ----
 +
-Use the fulfillment *internal* API supplied with this lab. All `--config` arguments name directories; keeping separate directories lets you switch between the administrator and Alice without logging out.
+Use a separate `--config` path for each user to switch between the platform administrator and Alice without signing in again.
 
 . Confirm that the BMaaS provisioning template is registered:
 +
@@ -66,7 +64,7 @@ shared  -         osac.templates.bm_host_agent_provisioning  bm-host-agent-provi
 shared  -         osac.templates.bm_host_provisioning        bm-host-provisioning        Bare Metal Host Image Provisioning
 ----
 +
-The list must include `osac.templates.bm_host_provisioning`. If the BMaaS service or template is missing, ask your instructor to check the deployment's `bmaas.enabled` setting before continuing.
+Look for `osac.templates.bm_host_provisioning`. If the service or template is missing, ask your instructor to check the deployment's `bmaas.enabled` setting before continuing.
 
 . Verify Sushy and Metal3's namespace scope:
 +
@@ -99,7 +97,7 @@ NAME            STATUS   STATE         HOST-TYPE   CONSUMER                     
 virtual-bmh-1   OK       provisioned   default     b387efac-f0fe-448e-991d-169642212c7a   true
 ----
 +
-If you completed Module 3, `virtual-bmh-1` is already provisioned for CaaS. Leave its consumer, labels, and power settings intact. This module uses a different VM, MAC address, and host selector:
+If you completed Module 3, leave the CaaS host `virtual-bmh-1` and its settings in place. BMaaS uses a different VM, MAC address, and host selector:
 +
 [cols="1,1,1",options="header"]
 |===
@@ -112,18 +110,18 @@ If you completed Module 3, `virtual-bmh-1` is already provisioned for CaaS. Leav
 +
 [IMPORTANT]
 ====
-If `virtual-bmh-2` already exists, inspect its consumer before continuing. Reuse it only if it belongs to your previous run of this module. Do not delete or relabel a host occupied by another workload. Ask your instructor for separate capacity if the name is already in use.
+If `virtual-bmh-2` already exists, check its consumer and reuse it only if it belongs to your earlier run of this module. If another workload uses it, leave the host in place and ask your instructor for separate capacity.
 ====
 
 == Exercise 2: Register BMaaS capacity
 
 *Role: Platform administrator*
 
-The new host needs a blank disk, a unique MAC, and UEFI firmware without Secure Boot. Ironic will write the operating system onto its disk.
+Use a blank disk, a unique MAC address, and UEFI firmware with Secure Boot disabled. Ironic writes the operating system to the disk during provisioning.
 
 === Steps
 
-. Connect to the BMF host and check whether this VM already exists:
+. Connect to the BMF host and check whether the VM already exists:
 +
 [source,role=execute]
 ----
@@ -171,9 +169,9 @@ virsh -c qemu:///system domuuid virtual-bmh-2
 exit
 ----
 +
-You should see `OVMF_CODE.fd` and MAC `52:54:00:ca:aa:02`. The UUID is generated for this VM; use its live value in the next step.
+Look for `OVMF_CODE.fd` and the MAC address `52:54:00:ca:aa:02`. Use the UUID of your VM in the next step.
 
-. Back on the bastion, create the BMC credential Secret and host record *only if the host is absent*. If you are resuming your own run, keep the existing objects:
+. Back on the bastion, create the BMC credential Secret and the `BareMetalHost` if the host record is absent. If you're resuming an earlier run, keep the existing objects:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -218,11 +216,11 @@ secret/virtual-bmh-2-bmc-secret created
 baremetalhost.metal3.io/virtual-bmh-2 created
 ----
 +
-The `bmaas` label reserves this capacity for the instance type you will define next. The host belongs in `osac`, where the lab's Metal3 inventory looks for it.
+The `bmaas` label matches the instance type you'll define in the next exercise. The host belongs in the `osac` namespace, where the lab's Metal3 inventory looks for it.
 +
 [NOTE]
 ====
-This simulated host uses `automatedCleaningMode: disabled` to avoid an extra IPA cleaning cycle on the lab network. It is a lab convenience: releasing the host does not securely erase its disk. A production service needs an appropriate cleaning policy before hardware is reassigned between tenants.
+The simulated host uses `automatedCleaningMode: disabled` to skip an extra cleaning cycle on the lab network. Releasing the host leaves its disk contents in place. A production service needs a cleaning policy before reassigning hardware between tenants.
 ====
 
 . Watch inspection finish:
@@ -232,7 +230,7 @@ This simulated host uses `automatedCleaningMode: disabled` to avoid an extra IPA
 oc get bmh virtual-bmh-2 -n osac -w
 ----
 +
-Press kbd:[Ctrl+C] once the host reaches `available`. Inspection can take several minutes. The host progresses from `inspecting` -> `preparing` -> `available`.
+Press kbd:[Ctrl+C] when the host reaches `available`. Inspection takes a few minutes and progresses through `inspecting` and `preparing`.
 
 . Confirm the host is healthy and unclaimed:
 +
@@ -248,13 +246,13 @@ NAME            STATUS   STATE       CONSUMER   ONLINE   ERROR
 virtual-bmh-2   OK       available   <none>     true
 ----
 +
-Do not set `consumerRef` yourself. The inventory controller claims the host when Alice orders an instance.
+The inventory controller sets `consumerRef` when Alice orders an instance.
 
-== Exercise 3: Publish the BMaaS offering
+== Exercise 3: Publish the BMaaS catalog item
 
 *Role: Platform administrator*
 
-A BMaaS catalog item exposes a provisioning template. The tenant chooses the disk image and hardware profile when ordering.
+The catalog item exposes the provisioning template to tenants. Tenants choose a disk image and hardware profile when they place an order.
 
 === Steps
 
@@ -283,7 +281,7 @@ osac --config "$HOME/admin" create baremetalinstancetype \
 Created bare metal instance type 'c1-bmaas-amd64'.
 ----
 +
-The selector must match the new host's `bmaas` label. This separate profile keeps a BMaaS order from claiming free CaaS inventory with `host-type=default`.
+The selector must match the host's `bmaas` label. This reserves `host-type=default` inventory for CaaS orders.
 
 . Check the shared RHCOS image:
 +
@@ -310,9 +308,9 @@ spec:
   source_type: SOURCE_TYPE_REGISTRY
 ----
 +
-Before ordering, check that its lifecycle is `DISK_IMAGE_LIFECYCLE_AVAILABLE`.
+Before ordering, confirm that the image lifecycle shows `DISK_IMAGE_LIFECYCLE_AVAILABLE`.
 +
-The lab normally provides this image. *If it is absent*, create it once:
+The lab usually provides the image. If it's missing, create it once:
 +
 [source,role=execute]
 ----
@@ -328,7 +326,7 @@ osac --config "$HOME/admin" create diskimage \
 Created disk image 'rhcos-4-22'.
 ----
 
-. List the BMaaS catalog:
+. List the BMaaS catalog items:
 +
 [source,role=execute]
 ----
@@ -357,7 +355,7 @@ osac --config "$HOME/admin" create baremetalinstancecatalogitem \
 Created bare metal instance catalog item '01a1e9ee-a6a9-7075-86ce-1596244fc270'.
 ----
 
-. Validate that the catalog item is published and references the correct template:
+. Verify that the catalog item is published and references the provisioning template:
 +
 [source,role=execute]
 ----
@@ -382,24 +380,24 @@ template:
 title: Demo Bare Metal Host
 ----
 +
-Check that `published: true` and the template references `osac.templates.bm_host_provisioning`.
+Confirm that `published` is `true` and that the item references `osac.templates.bm_host_provisioning`.
 
 == Exercise 4: Order and access a dedicated server
 
 *Role: Alice, SAI Corp tenant administrator*
 
-Alice consumes the published offering through the tenant API. She does not need BMC credentials or direct access to libvirt.
+Use the tenant API to order the server as Alice. The platform handles BMC access and libvirt provisioning.
 
 === Steps
 
-. Check Alice's login from Module 1:
+. Verify Alice's sign-in from Module 1:
 +
 [source,role=execute]
 ----
 osac --config "$HOME/alice" whoami
 ----
 +
-Expect tenant `sai-corp` and role `tenant-admin`. If her session expired, log in again:
+Look for the `sai-corp` tenant and the `tenant-admin` role. If the session has expired, sign in again:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -409,9 +407,9 @@ osac --config "$HOME/alice" login --insecure --flow=device \
   "{osac_fulfillment_internal_api_url}"
 ----
 +
-Open the verification URL *in a private browser window*, enter the displayed code, and sign in through SAI Corp's identity provider as `alice`, using the user password `{osac_user_password}`. Then run `whoami` again to verify the tenant and role.
+Open the verification URL in a fresh private browser window. Enter the displayed code and sign in through SAI Corp's identity provider with username `alice` and password `{osac_user_password}`. Run `whoami` again to verify the tenant and role.
 
-. Confirm that Alice can see the offering:
+. Confirm that Alice can see the catalog item:
 +
 [source,role=execute]
 ----
@@ -438,9 +436,9 @@ osac --config "$HOME/alice" get baremetalinstance sai-corp-bm-1 -o yaml
 []
 ----
 +
-If the instance already exists from your run, observe it instead of submitting another order.
+If your earlier run already created the instance, use it for the remaining checks.
 
-. Check how your CLI accepts an SSH key:
+. Check how the CLI accepts an SSH key:
 +
 [source,role=execute]
 ----
@@ -454,7 +452,7 @@ osac create baremetalinstance --help | sed -n '/--ssh-key/,+3p'
 --user-data DATA - User data passed to the OS at first boot (e.g. cloud-init). Maximum 64 KB. Immutable after creation.
 ----
 +
-The current CLI expects a registered `ssh-public-key` Secret. Look for an existing registration:
+The CLI expects a registered Secret of type `ssh-public-key`. Check whether Alice's key is already registered:
 +
 [source,role=execute]
 ----
@@ -466,7 +464,7 @@ osac --config "$HOME/alice" get secret bmaas-ssh-key -o yaml
 []
 ----
 +
-If it is absent, register *only the public key* in Alice's tenant:
+If the key is missing, register the public key in Alice's tenant:
 +
 [source,role=execute]
 ----
@@ -526,7 +524,7 @@ cat "$HOME/bmaas-ignition.json" | jq
 }
 ----
 +
-RHCOS applies account configuration through *Ignition*. The BMaaS template puts the selected SSH key in Metal3 metadata, which alone does not configure RHCOS's `core` account. Passing this Ignition document as user data makes guest access part of the order.
+The BMaaS template passes the selected SSH key in Metal3 metadata. RHCOS uses the Ignition document you supply as user data to configure SSH access for the `core` account.
 
 . Place the order once:
 +
@@ -543,7 +541,7 @@ osac --config "$HOME/alice" create baremetalinstance \
   --run-strategy Always
 ----
 +
-The explicit `instance_type.shared=true` identifies a platform-provided hardware profile.
+Setting `instance_type.shared=true` selects the platform's shared hardware profile.
 
 . Watch the tenant instance and the underlying host:
 +
@@ -563,7 +561,7 @@ NAME            STATE          CONSUMER                               ONLINE   E
 virtual-bmh-2   provisioning   efecd512-78b1-4927-8939-6b1d81047308   true             22m
 ----
 +
-Repeat these commands until provisioning completes. The expected progression is:
+Repeat the commands until provisioning completes. The resources progress through these states:
 +
 [cols="1,2",options="header"]
 |===
@@ -573,14 +571,14 @@ Repeat these commands until provisioning completes. The expected progression is:
 |Host consumer |Empty → a reference to the claiming hub instance
 |===
 +
-Allow up to 10 minutes for inspection and provisioning, depending on image downloads. A successful order has a `RUNNING` tenant instance and a `provisioned` host with `ONLINE=true` and no error.
+Inspection and provisioning can take 10 minutes or longer, depending on image downloads. A successful order shows a `RUNNING` tenant instance and a `provisioned` host with `ONLINE=true` and no error.
 +
 [WARNING]
 ====
-Once the `BareMetalHost` is registered, let Metal3 manage the VM. Using `virsh destroy` during inspection or provisioning interrupts Ironic's workflow. Use the tenant lifecycle controls in Exercise 5 after provisioning completes.
+After you register the `BareMetalHost`, let Metal3 manage the VM. Using `virsh destroy` during inspection or provisioning interrupts Ironic. Use the tenant lifecycle controls in Exercise 5 once provisioning completes.
 ====
 
-. As the platform administrator, trace Alice's API object to the hub record:
+. As the platform administrator, trace Alice's API object to its hub record:
 +
 [source,role=execute]
 ----
@@ -594,9 +592,9 @@ oc get baremetalinstance -n osac \
     externalHostID: osac/virtual-bmh-2
 ----
 +
-Its `spec.externalHostID` should be `osac/virtual-bmh-2`. The BMH's consumer name corresponds to this hub object's Kubernetes *UID*, which differs from Alice's public API ID.
+Verify that `spec.externalHostID` is `osac/virtual-bmh-2`. The host's consumer name uses the hub object's Kubernetes UID. Alice's API object has a separate ID.
 
-. Find the IPv4 address for the host's boot NIC:
+. Find the IPv4 address of the host's boot network interface:
 +
 [source,role=execute]
 ----
@@ -610,9 +608,9 @@ echo "$GUEST_IP"
 192.168.122.208
 ----
 +
-The OSAC list can leave `INTERNAL IP` empty on this simulated network. BMH inspection records the NIC address. If needed, check the current DHCP lease with `sudo ssh 10.10.10.2 virsh net-dhcp-leases default` and match the MAC.
+On the simulated network, the `INTERNAL IP` column may be empty. Check the address in the host's inspection data. If needed, run `sudo ssh 10.10.10.2 virsh net-dhcp-leases default` and match the boot MAC address to the current DHCP lease.
 
-. Connect through the BMF host, which can reach the private libvirt network:
+. Connect through the BMF host to reach the guest on the private libvirt network:
 +
 [source,role=execute]
 ----
@@ -635,7 +633,7 @@ PLATFORM_ID="platform:el9"
 PRETTY_NAME="Red Hat Enterprise Linux CoreOS 9.8.20260428-0 (Plow)"
 ----
 +
-Expect Red Hat Enterprise Linux CoreOS. This confirms the server booted its installed OS and accepted the key Alice supplied.
+Confirm that the server reports Red Hat Enterprise Linux CoreOS. This verifies that the installed operating system booted and accepted the SSH key Alice supplied.
 
 == Exercise 5: Manage the instance lifecycle
 
@@ -643,18 +641,16 @@ Expect Red Hat Enterprise Linux CoreOS. This confirms the server booted its inst
 
 === Steps
 
-Currently there are no commands to start/stop/etc. a BareMetal Instance through the hub API. Instead, you edit the instance's `spec.run_strategy` field. 
+Change the bare-metal instance's `spec.run_strategy` field to halt and restart the server. This exercise uses the CLI. You can also change the run strategy in the web UI.
 
-You could however use the web interface to change the run strategy, but this exercise demonstrates the same effect through the CLI.
-
-. Open the instance in your editor:
+. Open the instance definition in your editor:
 +
 [source,role=execute]
 ----
 osac --config "$HOME/alice" edit baremetalinstance sai-corp-bm-1
 ----
 
-. Change only `spec.run_strategy` to the following value, then save and exit:
+. Change only the value of `spec.run_strategy`, then save and exit:
 +
 [source,yaml]
 ----
@@ -662,9 +658,9 @@ spec:
   run_strategy: BARE_METAL_INSTANCE_RUN_STRATEGY_HALTED
 ----
 +
-Keep the remaining fields in the editor. In `vi`, press kbd:[Esc], type `:wq`, then press kbd:[Enter] to save and exit. The hub API updates the instance and instructs Metal3 to halt the host.
+In `vi`, press kbd:[Esc], type `:wq`, and press kbd:[Enter] to save and exit. The API updates the instance and instructs Metal3 to halt the host.
 
-. Check the requested strategy and the actual host power:
+. Check the requested run strategy and the host's power state:
 +
 [source,role=execute]
 ----
@@ -682,9 +678,9 @@ oc get bmh virtual-bmh-2 -n osac \
 online=false poweredOn=false
 ----
 +
-Wait for both `online=false` and `poweredOn=false`, and for the instance to report `STOPPED` (`BARE_METAL_INSTANCE_STATE_STOPPED` in YAML). The host remains allocated and `provisioned`; halting does not release its disk or consumer.
+Wait for `online=false`, `poweredOn=false`, and the instance state `STOPPED` (`BARE_METAL_INSTANCE_STATE_STOPPED` in YAML). The host remains allocated and `provisioned`.
 
-. Edit the instance again, starting it again:
+. Edit the instance again and set this value to restart the server:
 +
 [source,yaml]
 ----
@@ -697,7 +693,7 @@ spec:
 osac --config "$HOME/alice" edit baremetalinstance sai-corp-bm-1
 ----
 
-. Repeat the power checks until `online=true`, `poweredOn=true`, and the instance is `RUNNING`.
+. Repeat the power checks until `online=true`, `poweredOn=true`, and the instance shows `RUNNING`:
 +
 [source,role=execute]
 ----
@@ -715,7 +711,7 @@ oc get bmh virtual-bmh-2 -n osac \
 online=true poweredOn=true
 ----
 
-. Repeat the SSH command to confirm the guest is accessible again.
+. Repeat the SSH command to confirm that the guest is reachable:
 +
 [source,role=execute]
 ----
@@ -740,9 +736,9 @@ PRETTY_NAME="Red Hat Enterprise Linux CoreOS 9.8.20260428-0 (Plow)"
 
 == Solve the module
 
-The *Solve* button registers separate BMaaS capacity, publishes the offering, orders Alice's server, checks a halt/start cycle, and verifies SSH. It leaves the server running. It refuses to reuse a host owned by another workload. Inspection and provisioning can take 10–30 minutes.
+Click *Solve* to register BMaaS capacity, publish the catalog item, and order Alice's server. The playbook checks the power cycle and SSH access, then leaves the server running. It uses a host only if it's available for this workload. Inspection and provisioning can take 10–30 minutes.
 
-While waiting for inspection, provisioning, power changes, or SSH, Ansible may print `FAILED - RETRYING`. These are pending readiness checks; the solve continues polling. A successful run ends with `failed=0` in the play recap and `Completed successfully`. The final task to ensure the instance is running executes after both successful and failed power checks.
+During inspection, provisioning, power changes, or SSH checks, Ansible may print `FAILED - RETRYING` while it waits for a readiness check to pass. A successful run ends with `failed=0` in the play recap and `Completed successfully`. The final task ensures that the instance is running even if a power check fails.
 
 ++++
 <div class="solve-button-placeholder" data-module="module-04"></div>
@@ -750,7 +746,7 @@ While waiting for inspection, provisioning, power changes, or SSH, Ansible may p
 
 == Validate your work
 
-Validate after restarting the server and *before* the optional release exercise. The validator checks the catalog, selector, tenant ownership, API-to-hub mapping, BMH consumer UID, actual power, and guest SSH access. A snapshot check cannot prove a previous power cycle; observe both transitions in Exercise 5.
+Click *Validate* after restarting the server and before the optional release exercise. It checks the catalog, host selector, tenant ownership, API-to-hub mapping, host consumer UID, power state, and SSH access. To verify the full power cycle, observe both transitions in Exercise 5.
 
 ++++
 <div class="validate-button-placeholder" data-module="module-04"></div>
@@ -758,7 +754,7 @@ Validate after restarting the server and *before* the optional release exercise.
 
 == Exercise 6: Release the server (optional)
 
-Complete the running-state validation first. This exercise deletes *your* instance and makes its host available for another BMaaS order. The catalog, image, hardware profile, and registered BMH remain in place.
+Validate the running server first. This exercise deletes your instance and frees the host for another BMaaS order. The catalog item, disk image, hardware profile, and host registration stay in place.
 
 === Steps
 
@@ -776,7 +772,7 @@ osac --config "$HOME/alice" delete baremetalinstance sai-corp-bm-1
 oc get bmh virtual-bmh-2 -n osac -w
 ----
 +
-Press kbd:[Ctrl+C] when it reaches `available`, then check the consumer and tenant list:
+Press kbd:[Ctrl+C] when the host reaches `available`, then check its consumer and Alice's instance list:
 +
 [source,role=execute]
 ----
@@ -786,19 +782,19 @@ osac --config "$HOME/alice" get baremetalinstance sai-corp-bm-1 -o json
 oc get bmh virtual-bmh-1 -n osac --ignore-not-found
 ----
 +
-Expect `virtual-bmh-2` to be `OK` / `available` with no consumer or error, and Alice's lookup to return no instance. If present, the CaaS host should still have its original consumer.
+Confirm that `virtual-bmh-2` is healthy (`OK`), is `available`, and has no consumer or error. Alice's lookup should return no instance. If you provisioned the CaaS host in Module 3, verify that it still has its original consumer.
 +
-The host can reach `available` before deletion finalizers clear its consumer. Wait for *both* the empty consumer and the absent tenant instance before placing another order.
+The host can report `available` before deletion clears its consumer. Wait until the consumer is empty and the instance is absent before placing another order.
 +
-The normal *Validate* button expects a running server and will fail after release. To return to that state, repeat the order and power exercises or click *Solve*. In a manual automation run, use `-e bmaas_expected_state=released` with the Module 4 validator to check the released state instead.
+The *Validate* button expects a running server. To validate after release, run the Module 4 validator with `-e bmaas_expected_state=released`. To restore the running state, repeat the ordering and power exercises or click *Solve*.
 
 == Module summary
 
-SAI Corp can now order a dedicated server through the Red Hat cloud extensions catalog. The platform administrator controls inventory, host selection, images, and provisioning templates. Alice chooses an offering and manages her server without handling BMC credentials.
+SAI Corp can now order a dedicated server through the catalog. The platform administrator manages inventory, images, and provisioning templates. Alice orders the server and manages its lifecycle through the tenant API.
 
-* A `BareMetalHost` represents inventory; a `BareMetalInstance` represents a tenant's allocation of that inventory.
-* Separate selectors let BMaaS and CaaS coexist on the same platform without competing for the same lab hosts.
-* Halting retains the allocation. Deleting the instance releases it back to inventory.
-* In this lab, libvirt and Sushy simulate the server and its BMC; Metal3/Ironic follows the bare-metal provisioning path.
+* A `BareMetalHost` represents an inventory entry. A `BareMetalInstance` represents a tenant's allocation of that host.
+* Separate selectors reserve hosts for BMaaS or CaaS.
+* Halting the server retains its allocation. Deleting the instance returns the host to inventory.
+* In this lab, libvirt and Sushy simulate the server and its BMC. Metal3 and Ironic use the bare-metal provisioning workflow.
 
-Continue to xref:module-05-metering.adoc[Module 5: Metering Cloud Resources] to read the usage that these workloads produce.
+Continue to xref:module-05-metering.adoc[Module 5: Metering Cloud Resources] to inspect usage events for your workloads.

@@ -8,54 +8,54 @@ toc::[]
 [NOTE]
 .Before you start
 ====
-This module reads the usage that the workloads from the earlier modules produce. What you see depends on which modules you worked through:
+This module uses metering events from resources you provisioned earlier:
 
-* *VMaaS* (Module 2) produces usage for your `computeinstance`.
-* *CaaS* (Module 3) produces usage for your `cluster`.
-* *BMaaS* (Module 4) produces usage for your `baremetalinstance`.
+* Module 2 provisions a virtual machine (`computeinstance`).
+* Module 3 provisions a hosted OpenShift cluster (`cluster`).
+* Module 4 provisions a dedicated server (`baremetalinstance`).
 
-Complete at least one of them, or use its *Solve* button, before Exercise 3. Exercises 1 and 2 work without any workload.
+Before Exercise 3, complete at least one of these modules or use its *Solve* button. You can complete Exercises 1 and 2 without provisioning a workload.
 ====
 
-Sovereign Cloud Corp now delivers VMs, clusters, and dedicated servers to SAI Corp. Leadership's next question is how to charge for them. The platform already measures usage. In this module, you look at the measurements.
+Now that SAI Corp can order workloads, Sovereign Cloud Corp needs to understand how much capacity the agency uses. In this module, you'll inspect the usage events the platform produces.
 
 == Learning objectives
 
 By the end of this module, you will be able to:
 
 * Explain how the platform turns resource usage into metering events
-* Find the metering echo adapter route and check that it is healthy
+* Find the metering echo adapter's route and check its health
 * Read metering events for all resources and for one specific resource
-* Explain what the echo adapter is for and what its limits are
+* Explain how the echo adapter exposes events for testing
 
 == How metering works
 
-The fulfillment service watches every resource that tenants order. The metering service turns what it sees into usage events and publishes them to Kafka. Adapters read those events and hand them to another system, such as a billing platform.
+The fulfillment service tracks resources that tenants order. The metering service converts updates about those resources into usage events and publishes them to Kafka. Adapters consume the events and can pass them to other systems, such as billing platforms.
 
 [source,text]
 ----
 fulfillment Watch -> metering-service -> Kafka heartbeats -> metering-echo-adapter -> HTTP
 ----
 
-This lab runs the *echo adapter*. It reads the events from Kafka and keeps them in memory so you can read them over HTTP.
+This lab uses the echo adapter to read events from Kafka, store them in memory, and expose them over HTTP.
 
 [IMPORTANT]
 ====
-* The echo adapter is a test and development tool. Do not use it in production.
-* It does not call a billing platform and does not need an API key.
-* It keeps events in memory only. They do not survive a pod restart.
-* Its route is not authenticated. Do not put sensitive data behind it.
+* Use the echo adapter for development and testing only.
+* The adapter runs independently of a billing service and requires no API key.
+* Restarting the adapter pod clears its in-memory events.
+* Access to the route is unauthenticated. Use it only with test data.
 ====
 
-== Exercise 1: Find the metering service route
+== Exercise 1: Find the metering echo adapter's route
 
 *Role: Platform administrator*
 
-All commands run in the bastion terminal.
+Run all commands in the bastion terminal.
 
 === Steps
 
-. Show the route of the metering echo adapter:
+. Find the metering echo adapter's route:
 +
 [source,role=execute]
 ----
@@ -69,7 +69,7 @@ NAME                         HOST/PORT                                          
 osac-metering-echo-adapter   osac-metering-echo-adapter-osac.{openshift_cluster_ingress_domain}          osac-metering-echo-adapter   http   edge
 ----
 
-. Store the base URL of the route in a variable. The next exercises use it:
+. Save the route's base URL in a variable for the remaining exercises:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -77,7 +77,7 @@ BASE=https://osac-metering-echo-adapter-osac.{openshift_cluster_ingress_domain}
 echo $BASE
 ----
 
-== Exercise 2: Check the adapter and its events
+== Exercise 2: Check the adapter's health and read events
 
 *Role: Platform administrator*
 
@@ -90,9 +90,9 @@ echo $BASE
 curl -sS -o /dev/null -w '%{http_code}\n' "$BASE/healthz"
 ----
 +
-The command returns `200`.
+Expect an HTTP `200` response.
 
-. Count the events that the adapter holds:
+. Count the events in the adapter's buffer:
 +
 [source,role=execute]
 ----
@@ -106,7 +106,7 @@ curl -sS "$BASE/events/count" | jq
 }
 ----
 +
-The adapter has a fixed buffer size. When it is full, it drops the oldest events.
+When the buffer reaches capacity, the adapter drops the oldest events.
 
 . Read the latest five events:
 +
@@ -115,17 +115,17 @@ The adapter has a fixed buffer size. When it is full, it drops the oldest events
 curl -sS "$BASE/events?limit=5" | jq
 ----
 +
-The command returns up to five CloudEvents. Each event describes the usage of one resource over one interval.
+The command returns up to five CloudEvents. Each event reports usage for one resource over one interval.
 
 == Exercise 3: Follow one resource
 
-*Role: Tenant administrator*
+*Role: Alice, SAI Corp tenant administrator*
 
-An event stream for the whole platform is hard to read. Pick one resource and filter on its ID.
+Filter the platform's metering events by resource ID to see usage for one VM, cluster, or dedicated server.
 
 === Steps
 
-. Get a resource ID from OSAC. Use the command that matches the modules you completed:
+. List resources as Alice. Run the command that matches a workload module you completed:
 +
 [source,role=execute]
 ----
@@ -134,9 +134,9 @@ osac --config $HOME/alice get cluster
 osac --config $HOME/alice get baremetalinstance
 ----
 +
-Commands for modules you did not complete return an empty list. Copy the `ID` of a resource from any of them.
+Copy the `ID` of the resource you want to follow.
 
-. Store the ID:
+. Replace `<put-the-resource-id-here>` with the ID you copied, then run the assignment:
 +
 [source,role=execute]
 ----
@@ -150,7 +150,7 @@ RID=<put-the-resource-id-here>
 curl -sS "$BASE/events/count?resource_id=$RID" | jq
 ----
 
-. Show a summary of the latest events for that resource:
+. Summarize the latest events for that resource:
 +
 [source,role=execute]
 ----
@@ -181,13 +181,13 @@ curl -sS "$BASE/events?resource_id=$RID&limit=10" | \
 }
 ----
 +
-The `resource_type` shows which service produced the usage, for example `compute_instance`, `bare_metal_instance`, or `external_ip`. Each event reports `60` seconds of usage, so a running resource produces a new event about every minute.
+The `resource_type` field identifies what the event measures, such as a `compute_instance`, `bare_metal_instance`, or `external_ip`. This sample reports 60 seconds of allocation for an external IP address. The platform emits events for running resources about once per minute.
 
-== Exercise 4: Clear the buffer (optional)
+== Exercise 4: Clear the event buffer (optional)
 
 *Role: Platform administrator*
 
-The buffer is only in memory. To start a clean demo, clear it:
+To start with an empty buffer, delete the events currently held by the lab's echo adapter:
 
 [source,role=execute]
 ----
@@ -195,11 +195,11 @@ curl -sS -X DELETE "$BASE/events"
 curl -sS "$BASE/events/count" | jq
 ----
 
-The count drops to `0` and grows again as new events arrive.
+The count drops to `0` and increases as new events arrive.
 
 == Validate your work
 
-The validator checks that the echo adapter route exists, that the health endpoint returns `200`, and that the adapter holds events.
+Click *Validate* to check that the route exists, the health endpoint returns `200`, and the adapter has received events. If you cleared the buffer, wait for new events to arrive before validating.
 
 ++++
 <div class="validate-button-placeholder" data-module="module-05"></div>
@@ -207,11 +207,6 @@ The validator checks that the echo adapter route exists, that the health endpoin
 
 == Module summary
 
-Usage from SAI Corp's workloads is measured by the platform. The metering service publishes it as events, and an adapter makes it available to other systems.
+You used the echo adapter to read the metering events that the platform publishes to Kafka. The `resource_id` filter lets you follow usage for a specific workload.
 
-* The metering service turns fulfillment events into usage events on Kafka.
-* The echo adapter exposes those events over HTTP. It is a test tool and is not meant for production.
-* Filtering by `resource_id` shows the usage history of one VM, cluster, or server.
-* A billing adapter reads the same events. The echo adapter shows you what such an adapter receives.
-
-Continue to the xref:conclusion.adoc[Conclusion and Next Steps], or choose xref:module-06-platform-overview.adoc[optional Module 6: Exploring the Red Hat cloud extensions Platform] to inspect the services behind the workflows.
+Continue to xref:conclusion.adoc[Conclusion and Next Steps], or explore the services behind these workflows in xref:module-06-platform-overview.adoc[optional Module 6].

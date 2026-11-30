@@ -6,43 +6,40 @@
 toc::[]
 
 [WARNING]
-.Module 1 must be completed first
+.Complete Module 1 first
 ====
-You *must* complete xref:module-01-tenant-management.adoc[Module 1: Tenant Onboarding and Identity Management] before you start this module.
-
-This module uses the `sai-corp` tenant and the users Alice and Bob that you created in Module 1. Without them, the exercises in this module fail.
-
-If you skipped Module 1, go back and either complete its exercises or click the *Solve* button at the end of that module.
+This module uses the `sai-corp` tenant and Alice's tenant administrator role from xref:module-01-tenant-management.adoc[Module 1: Tenant Onboarding and Identity Management]. Complete that module or use its *Solve* button before continuing.
 ====
 
-SAI Corp's teams can now provision virtual machines on demand through the VMaaS catalog. But their platform engineers also need full OpenShift clusters — for CI/CD pipelines, containerized workloads, and isolated test environments — provisioned with the same self-service experience.
+SAI Corp needs hosted OpenShift clusters for tasks such as continuous integration, containerized workloads, and isolated testing. As the platform administrator, you'll register a bare-metal host and publish a cluster catalog item. As Alice, you'll order a hosted cluster and verify that its worker joins. You'll then make the cluster's API and web console reachable through the hub.
 
-In this module, you enable Cluster as a Service (CaaS) for the OSAC platform. As the Sovereign Cloud Corp platform administrator, you will use a pre-configure Sushy emulator on the bare-metal fabric host so Ironic can manage libvirt VMs as if they were physical servers, register a `BareMetalHost` that points at that Redfish endpoint, and publish the catalog objects that let tenants order clusters on demand. Then Alice, SAI Corp's tenant administrator, places a cluster order. The platform orchestrates a HyperShift Hosted Control Plane whose worker node boots directly onto the registered bare-metal host — no additional manual steps required.
+In this lab, the Sushy emulator exposes a Redfish interface on the bare-metal fabric (BMF) host. Ironic uses that interface to manage libvirt virtual machines as simulated physical servers.
 
 == Learning objectives
 
 By the end of this module, you'll be able to:
 
-* Validate the Sushy setup on the BMF host so Ironic can manage libvirt VMs through Redfish
-* Register a `BareMetalHost` pointing at the Sushy/Redfish endpoint
-* Wait for Metal3 to inspect and make the host available
-* Publish platform catalog objects: `BareMetalInstanceType`, `DiskImage`, `ClusterVersion`, and `ClusterCatalogItem`
-* Order a hosted OpenShift cluster as a tenant using the OSAC CLI
+* Verify that Sushy exposes a Redfish endpoint on the BMF host
+* Register a `BareMetalHost` that points to the Redfish endpoint
+* Verify that Metal3 inspects the host and marks it available
+* Create a hardware profile and a cluster catalog item that uses the platform's disk image and OpenShift release
+* Order a hosted OpenShift cluster as a tenant administrator using the `osac` CLI
+* Verify that the worker joins and access the hosted cluster's API and web console
 
 == Exercise 1: Set up the lab environment
 
-Before running any CaaS workflow, verify the required tools and extract the cluster pull secret. You will log in as the cloud administrator.
+As the platform administrator, verify that Sushy responds, prepare an SSH key for worker access, and extract the OpenShift pull secret.
 
 === Steps
 
-. Verify that the Sushy emulator is responding on the BMF host:
+. Check that the Sushy emulator responds on the BMF host:
 +
 [source,role=execute]
 ----
 curl -sS -o /dev/null -w 'sushy=%{http_code}\n' http://10.10.10.2:8000/redfish/v1/Systems
 ----
 +
-If `sushy=200`, everything is set up properly. If not, refer to the appendix for setup instructions.
+Look for `sushy=200`. If the check fails, see <<_appendix_set_up_the_bmf_vm_to_host_bare_metal_servers,Set up the BMF host>>.
 
 . Generate an SSH key pair if one does not already exist:
 +
@@ -52,7 +49,7 @@ test -f ~/.ssh/id_ed25519.pub || ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed2551
 cat ~/.ssh/id_ed25519.pub
 ----
 
-. Extract the cluster pull secret from `openshift-config`:
+. Extract the cluster pull secret from the `openshift-config` namespace:
 +
 [source,role=execute]
 ----
@@ -62,13 +59,13 @@ oc get secret pull-secret -n openshift-config \
 test -s "${HOME}/pull-secret-cluster.json" && echo "Pull secret OK"
 ----
 
-== Exercise 2: Configure platform networking
+== Exercise 2: Verify platform networking and inventory
 
-In your environment the Metal3 operator has already been patched to watch for `BareMetalHosts` objects in all namespaces.
+The lab already configures Metal3 to watch `BareMetalHost` resources in all namespaces. Verify that configuration and check the fulfillment service's inventory and networking settings.
 
 === Steps
 
-. Validate that the Metal3 operator is watching all namespaces.
+. Verify that the Metal3 operator watches all namespaces:
 +
 [source,role=execute]
 ----
@@ -81,7 +78,7 @@ oc get provisioning provisioning-configuration \
 watchAllNamespaces=true
 ----
 
-. Verify that the OSAC inventory is configured for Metal3 and the `osac` namespace:
+. Verify that the platform uses Metal3 inventory in the `osac` namespace:
 +
 [source,role=execute]
 ----
@@ -89,7 +86,7 @@ oc get secret osac-inventory-config -n osac \
   -o jsonpath='{.data.inventory\.yaml}' | base64 -d
 ----
 +
-.Sample Output
+.Sample output
 [source,yaml]
 ----
 name: metal3-inventory
@@ -100,9 +97,9 @@ options:
     namespace: "osac"
 ----
 +
-Expect `type: metal3` and `namespace: osac`.
+Look for `type: metal3` and `namespace: osac`.
 
-. Verify that the fulfillment service uses the `noop` DNS driver. The lab provisioning already configured this, because this environment has no external Route53 access:
+. Verify that the fulfillment service uses the `noop` DNS driver. The lab uses this driver because it lacks access to an external Route 53 DNS service:
 +
 [source,role=execute]
 ----
@@ -116,7 +113,7 @@ DNS=dns.noop.dns
 HOSTED=hosted.cluster-9872p.dyn.redhatworkshops.io
 ----
 
-. Verify that the `k8s-only` NetworkClass has a fabric manager. The lab provisioning sets it. Without it, the `baremetalworker` controller never creates a `BareMetalInstance`, and the `BareMetalHost` is never claimed:
+. Verify the fabric manager for the `k8s-only` NetworkClass. The bare-metal worker controller uses it to create the `BareMetalInstance` and claim a host:
 +
 [source,role=execute]
 ----
@@ -129,11 +126,11 @@ PROJECT  DELETING  ID                                    NAME    TITLE          
 -        -         01a1acda-6cbd-7591-b990-2244f1e6aea3  netris  OSAC NetworkClass  netris          cudn_evpn
 ----
 +
-`FABRIC-MANAGER` must show `netris` and K8S-MANAGER must show `cudn_evpn`. If it is empty, ask your instructor; the lab provisioning did not complete.
+Look for `netris` in `FABRIC-MANAGER` and `cudn_evpn` in `K8S-MANAGER`. Ask your instructor to check lab provisioning if either field is empty.
 
-== Exercise 3: Provision a bare-metal worker host
+== Exercise 3: Register a bare-metal worker host
 
-CaaS needs at least one registered `BareMetalHost` before a tenant can order a cluster. In this environment a libvirt VM on a separate `BMF` Virtual Machine host acts as a simulated bare-metal server. Sushy exposes it as a Redfish BMC. Metal3 / Ironic inspects and provisions it exactly as it would a physical host.
+A hosted cluster order needs at least one available `BareMetalHost`. In this lab, a libvirt VM on the BMF host simulates the server. Sushy provides a Redfish baseboard management controller (BMC) interface that Metal3 and Ironic use to inspect and provision the VM.
 
 === Steps
 
@@ -144,7 +141,7 @@ CaaS needs at least one registered `BareMetalHost` before a tenant can order a c
 sudo ssh 10.10.10.2
 ----
 
-. Create the worker VM. The disk must be blank — Ironic writes RHCOS to it during provisioning. Use a fixed MAC address so the BMH record stays consistent across reboots:
+. Create the worker VM with a blank disk and a fixed MAC address. Ironic writes Red Hat Enterprise Linux CoreOS (RHCOS) to the disk during provisioning:
 +
 [source,role=execute]
 ----
@@ -157,7 +154,7 @@ virt-install --name virtual-bmh-1 \
   --import --noautoconsole
 ----
 +
-.Sample Output
+.Sample output
 ----
 Starting install...
 Allocating 'virtual-bmh-1.qcow2'
@@ -172,37 +169,37 @@ Domain creation completed.
 virsh dumpxml virtual-bmh-1 | grep -E 'loader|nvram|secure'
 ----
 +
-.Sample Output
+.Sample output
 ----
       <feature enabled='no' name='secure-boot'/>
     <loader readonly='yes' type='pflash' format='raw'>/usr/share/edk2/ovmf/OVMF_CODE.fd</loader>
     <nvram template='/usr/share/edk2/ovmf/OVMF_VARS.fd' templateFormat='raw' format='raw'>/var/lib/libvirt/qemu/nvram/virtual-bmh-1_VARS.fd</nvram>
 ----
 +
-You want to see `OVMF_CODE.fd` (not `secboot`) and no `secure='yes'`.
+Look for the `OVMF_CODE.fd` loader. A `secboot` loader or `secure='yes'` indicates that Secure Boot is enabled.
 
-. Check that the VM is running:
+. Verify that the VM is running:
 +
 [source,role=execute]
 ----
 virsh -c qemu:///system list --all
 ----
 +
-.Sample Output
+.Sample output
 ----
  Id   Name            State
 -------------------------------
  1    virtual-bmh-1   running
 ----
 
-. Get information about the running VM:
+. Check the VM's hardware configuration:
 +
 [source,role=execute]
 ----
 virsh -c qemu:///system dominfo virtual-bmh-1
 ----
 +
-.Sample Output
+.Sample output
 ----
 Id:             1
 Name:           virtual-bmh-1
@@ -222,30 +219,28 @@ Security DOI:   0
 Security label: system_u:system_r:svirt_t:s0:c104,c402 (enforcing)
 ----
 
-. And finally validate network and mac address:
+. Verify the network and MAC address:
 +
 [source,role=execute]
 ----
 virsh -c qemu:///system domiflist virtual-bmh-1
 ----
 +
-.Sample Output
+.Sample output
 ----
  Interface   Type      Source    Model    MAC
 -------------------------------------------------------------
  vnet0       network   default   virtio   52:54:00:ca:aa:01
 ----
 
-. Your worker VM is ready to be adopted as a Bare Metal Host.
-+
-Log out of the BMF host:
+. Exit the BMF host session to return to the bastion:
 +
 [source,role=execute]
 ----
 exit
 ----
 
-. Back on the bastion, save the UUID of the worker VM and create the BMC secret and the `BareMetalHost`. The label `osac.openshift.io/host-type: default` is what makes the host available to OSAC: when a tenant orders a cluster, OSAC claims a free `BareMetalHost` whose `host-type` label matches the host label of the requested `BareMetalInstanceType`, which you create with the same label in Exercise 4:
+. On the bastion, save the worker VM's UUID and create its BMC Secret and `BareMetalHost`. The label `osac.openshift.io/host-type: default` lets the inventory controller match this host to the `BareMetalInstanceType` you create in Exercise 4:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -285,7 +280,7 @@ spec:
 EOF
 ----
 +
-.Sample Output
+.Sample output
 ----
 secret/virtual-bmh-1-bmc-secret created
 baremetalhost.metal3.io/virtual-bmh-1 created
@@ -293,10 +288,10 @@ baremetalhost.metal3.io/virtual-bmh-1 created
 +
 [NOTE]
 ====
-Ironic authenticates to the BMC with the credentials in `virtual-bmh-1-bmc-secret`. On a physical server those would be the iDRAC or iLO login. The Sushy emulator in this lab is not configured with an authentication file, so it accepts any username and password. The Secret is still required, because the `BareMetalHost` must reference one.
+Ironic reads the BMC credentials from `virtual-bmh-1-bmc-secret`. On physical hardware these would be credentials for a controller such as iDRAC or iLO. The lab's Sushy emulator accepts any credentials, and the `BareMetalHost` still needs a reference to the Secret.
 ====
 
-. Watch the `BareMetalHost` move through `registering` → `inspecting` → `available`. Inspection takes approximately 5 minutes:
+. Watch the `BareMetalHost` progress from `registering` through `inspecting` to `available`. Inspection takes about five minutes:
 +
 [source,role=execute]
 ----
@@ -304,39 +299,39 @@ watch -n 15 "oc get bmh virtual-bmh-1 -n osac \
   -o custom-columns=NAME:.metadata.name,STATUS:.status.operationalStatus,STATE:.status.provisioning.state,HOST-TYPE:.metadata.labels.osac\\.openshift\\.io/host-type"
 ----
 +
-.Sample Output
+.Sample output
 ----
 NAME            STATUS   STATE       HOST-TYPE
 virtual-bmh-1   OK       available   <none>
 ----
 +
-Press kbd:[Ctrl+C] when `STATE=available`. The `BareMetalHost` must reach `available` before you proceed.
+When the state shows `available`, press kbd:[Ctrl+C] and continue.
 +
 [NOTE]
 ====
-The `BareMetalHost` uses `automatedCleaningMode: disabled`. Disk cleaning runs the IPA agent again between deployments, and that needs the same Ironic-to-agent path you open in the next step. A failed clean drops the host into `deprovisioning` and deletes the `BareMetalInstance`. A lab worker does not need its disk wiped between orders.
+This host uses `automatedCleaningMode: disabled` to skip an extra Ironic Python Agent (IPA) cleaning cycle between lab orders. Cleaning requires the same network path as provisioning. If cleaning fails, the host enters `deprovisioning` and the `BareMetalInstance` is deleted.
 ====
 +
-.If the host stays in `inspecting` for more than 10 minutes (expand)
+.Troubleshoot a host that stays in `inspecting` for more than 10 minutes
 [%collapsible]
 ====
-If the host stays in `inspecting` for more than 10 minutes, the IPA discovery agent on the worker cannot reach Ironic on the hub or `quay.io`. In the RHDP lab this is already handled on the BMF host. In other environments, on the BMF host:
+If inspection stalls, check whether the discovery agent can reach Ironic on the hub and pull images from `quay.io`. The Red Hat Demo Platform (RHDP) lab configures this path on the BMF host. In other environments, check these settings on the BMF host:
 
-* allow `virbr0` ⇄ `enp2s0` (hub) and `virbr0` ⇄ `enp1s0` (internet) in `inet filter forward`, and masquerade `192.168.122.0/24` out of both;
-* DNAT `10.10.10.100:6180` (the IPA rootfs URL on the provisioning VIP) to the node that actually serves it. That is the node running the `metal3` pod (`oc get pods -n openshift-machine-api -o wide | grep '^metal3-'`), not necessarily the VIP holder;
-* if `coreos-installer iso kargs show` on the attached ISO has no `ipa-api-url`, add `ipa-api-url=https://10.10.10.100:6385 ipa-insecure=1` with `coreos-installer iso kargs modify -a` and `virsh reboot virtual-bmh-1`.
+* Allow forwarding between `virbr0` and `enp2s0` (hub), and between `virbr0` and `enp1s0` (internet), in `inet filter forward`. Masquerade traffic from `192.168.122.0/24` on both uplinks.
+* DNAT `10.10.10.100:6180`, the IPA root file system URL on the provisioning virtual IP (VIP), to the node serving it. Use `oc get pods -n openshift-machine-api -o wide | grep '^metal3-'` to find the node running the `metal3` pod.
+* Check the attached ISO with `coreos-installer iso kargs show`. If `ipa-api-url` is missing, use `coreos-installer iso kargs modify -a` to add `ipa-api-url=https://10.10.10.100:6385 ipa-insecure=1`, then run `virsh reboot virtual-bmh-1`.
 
-If inspection already timed out (`ERROR=inspection error`), do *not* `virsh destroy` the VM. Delete the `BareMetalHost`, then re-apply the Secret *and* the `BareMetalHost` from the previous step. The manifest already includes the label.
+If inspection has already timed out (`ERROR=inspection error`), leave the VM running. Delete the `BareMetalHost` and reapply both the Secret and the `BareMetalHost` from the previous step.
 ====
 
-. Verify the return path from Ironic to the IPA agent. During provisioning, Ironic on the hub polls the IPA agent on the worker at `<guest-ip>:9999`. The worker sits on the libvirt network `192.168.122.0/24` behind the BMF host. The lab provisioning makes this path work and keeps it in place across reboots:
+. Verify the network path from Ironic to the IPA agent. Ironic polls the worker at `<guest-ip>:9999` during provisioning. The worker uses the `192.168.122.0/24` libvirt network behind the BMF host. The lab persists the following settings across reboots:
 +
-* a route to `192.168.122.0/24` via the BMF host (`10.10.10.2`) on every hub node, set by the `osac-guest-route` MachineConfigs;
-* on the BMF host, firewall rules that let the hub reach the guests on ports `80`, `443`, and `9999`, plus NAT for the guests' own outbound traffic. The libvirt network runs in `open` forward mode, so libvirt adds no firewall rules of its own.
+* The `osac-guest-route` MachineConfigs route traffic for `192.168.122.0/24` from hub nodes through the BMF host (`10.10.10.2`).
+* On the BMF host, firewall rules allow the hub to reach guests on ports `80`, `443`, and `9999` and apply NAT to outbound guest traffic. The libvirt network uses `open` forward mode, which leaves firewall management to the host.
 +
-Without this path, the `BareMetalHost` stays in `provisioning` while Ironic logs `ConnectTimeout` to port `9999`, and eventually fails.
+If Ironic cannot reach the agent, the host stays in `provisioning` and Ironic logs `ConnectTimeout` for port `9999`.
 +
-Check that the MachineConfig exists on the hub cluster:
+Check the MachineConfigs on the hub cluster:
 +
 [source,role=execute]
 ----
@@ -349,7 +344,7 @@ oc get mc | grep osac-guest-route
 99-worker-osac-guest-route                                                                    3.4.0             5m
 ----
 
-. Check the route on the hub worker nodes:
+. Verify the route on the hub worker nodes:
 +
 [source,role=execute]
 ----
@@ -367,7 +362,7 @@ done
 192.168.122.10 via 10.10.10.2 dev br-ex src 10.10.10.21 uid 0
 ----
 
-. Check the firewall rule on the BMF host:
+. Verify the firewall rule on the BMF host:
 +
 [source,role=execute]
 ----
@@ -379,12 +374,12 @@ sudo ssh 10.10.10.2 'nft list chain inet filter forward | grep -q "dport.*9999" 
 BMF OK
 ----
 +
-.If either check fails, apply the path by hand (expand)
+.Configure the network path manually if a check fails
 [%collapsible]
 ====
-These commands do not survive a reboot of the BMF host or a hub node.
+These changes are temporary. Rebooting the BMF host or a hub node removes its manual changes.
 
-. Add the route on every hub node. Ironic runs in the host-network `metal3` pod on a control-plane node, and the hub routers run on the workers:
+. Add the route on the hub nodes. Ironic runs in the host-networked `metal3` pod on a control-plane node, and the hub ingress routers run on workers:
 +
 [source,role=execute]
 ----
@@ -406,15 +401,15 @@ EOF
 ----
 ====
 +
-The IPA agent only listens while the host is being provisioned. In Exercise 5, the host reaching `provisioned` confirms the path works.
+The IPA agent listens only while the host is being provisioned. In Exercise 5, the `provisioned` state confirms that Ironic reached the agent.
 
 == Exercise 4: Publish cluster catalog objects
 
-With an `available` `BareMetalHost` in the inventory, you can publish the catalog objects tenants need to order a cluster. This exercise covers four resources: the `BareMetalInstanceType` (compute profile), the `DiskImage` (RHCOS OS source), the `ClusterVersion` (OCP release), and the `ClusterCatalogItem` (self-service template).
+With an available host in inventory, create the `BareMetalInstanceType` that describes its hardware. Verify the shared `DiskImage` and `ClusterVersion` resources, then publish a `ClusterCatalogItem` so tenants can order a hosted cluster.
 
 === Steps
 
-. Create the `BareMetalInstanceType` that describes the worker VM's hardware profile:
+. Create a `BareMetalInstanceType` that describes the worker VM's hardware profile:
 +
 [source,role=execute]
 ----
@@ -430,12 +425,12 @@ osac --config $HOME/admin \
   --host-label osac.openshift.io/host-type=default
 ----
 +
-.Sample Output
+.Sample output
 ----
 Created bare metal instance type 'c1-metal-amd64'.
 ----
 
-. Validate that the `BareMetalInstanceType` exists:
+. Verify that the `BareMetalInstanceType` exists:
 +
 [source,role=execute]
 ----
@@ -450,10 +445,10 @@ shared  -         c1-metal-amd64  c1-metal-amd64  4      8 GB    -             R
 +
 [NOTE]
 ====
-The `--cpu-architecture` value must be one of `amd64`, `arm64` or `s390x`. The server rejects `x86_64` and the enum form `ARCHITECTURE_AMD64`. The `--host-label` must match the label applied to the BMH in Exercise 3.
+Use `amd64`, `arm64`, or `s390x` for `--cpu-architecture`. Set `--host-label` to match the label you applied to the `BareMetalHost` in Exercise 3.
 ====
 
-. Validate that the the RHCOS `DiskImage` exists:
+. Verify that the shared RHCOS `DiskImage` exists:
 +
 [source,role=execute]
 ----
@@ -469,12 +464,10 @@ rhcos-4-22  -         01a1598a-cab0-7046-b8d5-cc6f9bba7ca6  oci://quay.io/osac-p
 +
 [NOTE]
 ====
-Note that the image is available in the *shared* tenant - making it available for every tenant on the platform.
-
-If you wanted your own, private image, you could create a `DiskImage` in your tenant and reference it in your `ClusterCatalogItem`. The image must be available to the tenant that orders the cluster.
+The `shared` tenant makes this image available to all tenants. To use a private image, create a `DiskImage` in the tenant that will place the order and reference it in your `ClusterCatalogItem`.
 ====
 
-. Validate which `ClusterVersions` exist that link an OCP release image to the disk image:
+. Verify the `ClusterVersion` resources that link OpenShift release images to the disk image:
 +
 [source,role=execute]
 ----
@@ -507,7 +500,7 @@ osac --config $HOME/admin \
 Created cluster catalog item '01a162e2-2eab-759f-9802-be93129fb9e7'.
 ----
 
-. Validate the created `ClusterCatalogItem`:
+. Verify the catalog item:
 +
 [source,role=execute]
 ----
@@ -521,15 +514,15 @@ TENANT  DELETING  PROJECT  ID                                    NAME           
 shared  -         -        01a162e2-2eab-759f-9802-be93129fb9e7  hosted-ci-small  Hosted CI small  true
 ----
 +
-Confirm the item shows `true` in the `PUBLISHED` column before continuing. Also notice that the cluster catalog item was created in the *shared* tenant again - making this configuration available for all tenants on the platform.
+Before continuing, confirm that the item shows `true` in the `PUBLISHED` column. The `shared` tenant makes it available to all tenants.
 
-== Exercise 5: Order a hosted cluster as a tenant administrator (Alice)
+== Exercise 5: Order a hosted cluster as Alice
 
-With the catalog objects published, Alice can now self-service a hosted OpenShift cluster without involving the platform team. Alice authenticates through the SAI Corp identity provider using the device flow.
+Alice signs in through SAI Corp's identity provider and uses the published catalog item to order a hosted OpenShift cluster.
 
 === Steps
 
-. Check that you are still logged in to the OSAC API as Alice:
+. Verify that the `$HOME/alice` configuration still uses Alice's identity:
 +
 [source,role=execute]
 ----
@@ -543,10 +536,10 @@ Tenant: sai-corp
 Roles: tenant-admin, offline_access, uma_authorization, default-roles-my realm
 ----
 +
-.If your session has expired, log in again (expand)
+.Sign in again if Alice's session expired
 [%collapsible]
 ====
-Log in to the OSAC API as Alice using the device flow:
+Sign in to Red Hat cloud extensions as Alice using device flow:
 
 [source,role=execute,subs="attributes+"]
 ----
@@ -558,7 +551,7 @@ osac --config $HOME/alice \
   {osac_fulfillment_internal_api_url}
 ----
 
-The CLI prints a URL and a short code. Open a *new incognito browser window*, navigate to that URL, enter the code, and log in as `alice` / `{osac_user_password}`. Then run `osac --config $HOME/alice whoami` again.
+Open the verification URL in a fresh private browser window and enter the displayed code. Sign in through SAI Corp's identity provider with username `alice` and password `{osac_user_password}`. Then run `osac --config $HOME/alice whoami` again.
 ====
 
 . Confirm that Alice can see the published catalog item:
@@ -570,15 +563,15 @@ osac --config $HOME/alice \
   --filter 'this.published'
 ----
 +
-.Sample Output
+.Sample output
 ----
 ENANT  DELETING  PROJECT  ID                                    NAME             TITLE            PUBLISHED
 shared  -         -        01a159db-18ad-7778-9309-b6c28c1ecd40  hosted-ci-small  Hosted CI small  true
 ----
 +
-The `hosted-ci-small` catalog item must appear before proceeding.
+Confirm that `hosted-ci-small` appears before continuing.
 
-. Create a pull secret in Alice's tenant so the cluster can pull images from Red Hat registries:
+. Store the pull secret in Alice's tenant so that the cluster can pull images from Red Hat registries:
 +
 [source,role=execute]
 ----
@@ -589,7 +582,7 @@ osac --config $HOME/alice \
   --from-file=.dockerconfigjson="${HOME}/pull-secret-cluster.json"
 ----
 
-. Place the cluster order using the catalog item. Run this command exactly once:
+. Order a cluster using the catalog item. Run this command once:
 +
 [source,role=execute]
 ----
@@ -609,20 +602,20 @@ osac --config $HOME/alice \
 Created cluster '01a15edf-71f6-7830-b05c-2081d8e4ffb9'.
 ----
 
-. Validate the cluster got created and is `Progressing`:
+. Confirm that the cluster exists and shows `Progressing`:
 +
 [source,role=execute]
 ----
 osac --config $HOME/alice get cluster
 ----
 +
-.Sample Output
+.Sample output
 ----
 TENANT    DELETING  PROJECT  ID                                    NAME                TEMPLATE      VERSION  STATE        API URL  CONSOLE URL  API ENDPOINT  INGRESS ENDPOINT
 sai-corp  -         -        01a159dd-b28a-7e79-8c3e-12e4499b2797  sai-corp-cluster-1  ocp-ci-small  4.22.0   PROGRESSING  -        -            -             -
 ----
 
-. Check the `ClusterOrder`:
+. Check the `ClusterOrder` on the hub:
 +
 [source,role=execute]
 ----
@@ -635,7 +628,7 @@ NAME          TEMPLATE                      PHASE
 order-t4p9r   osac.templates.ocp_ci_small   Progressing
 ----
 
-. Record the values the next steps use. The hosted cluster's DNS domain is `<order-name>.<hosted base domain>`, and the hosted control plane runs in namespace `osac-<order-name>-<order-name>`:
+. Save the values you'll use in the remaining steps. The cluster domain is `<order-name>.<hosted base domain>`. The hosted control plane runs in the `osac-<order-name>-<order-name>` namespace:
 +
 [source,role=execute]
 ----
@@ -655,40 +648,40 @@ DOMAIN=order-t4p9r.hosted.cluster-46z6n.dyn.redhatworkshops.io
 HCP_NS=osac-order-t4p9r
 ----
 +
-The order goes through these stages. The steps below tell you what to do at each one:
+Use this table to follow the order as it progresses:
 +
 [cols="1,3,3",options="header"]
 |===
 | Stage | What you see | Your action
 
 | 1
-| ClusterOrder `Progressing`; HostedCluster and NodePool appear; API VIP assigned
-| Check the subnet; point `api` DNS at the VIP
+| The `ClusterOrder` is `Progressing`. The `HostedCluster` and `NodePool` appear, and the API gets a VIP.
+| Check the subnet and point the API DNS entries at the VIP.
 
 | 2
-| `BareMetalInstance` (BMI) created; BMH `CONSUMER` set; BMH `provisioning`
-| Wait for `provisioned`; record the guest IP
+| The `BareMetalInstance` appears. The host has a consumer and is `provisioning`.
+| Wait for `provisioned`, then record the guest IP address.
 
 | 3
-| BMH `provisioned`; BMI `Ready`; Agent appears as `insufficient`
-| Give the worker temporary wildcard DNS; restart the agent; wait for `STAGE` `Done`
+| The host is `provisioned` and the instance is `Ready`. The `Agent` reports `insufficient`.
+| Configure temporary wildcard DNS and restart the agent. Wait for the stage to show `Done`.
 
 | 4
-| Guest node `Ready`; Machine `Provisioned` with empty `NODENAME`; NodePool still `0/1`
-| Link the node to its `Machine` (set `providerID`)
+| The guest node is `Ready`. The `Machine` is `Provisioned` with an empty `NODENAME`. The `NodePool` shows `0/1`.
+| Set the node's `providerID` to link it to the `Machine`.
 
 | 5
-| NodePool `1/1`; order still `Progressing`; `console` operator not available
-| Point `*.apps` DNS at the worker; restart CoreDNS if needed
+| The `NodePool` shows `1/1`. The order is still `Progressing` while the `console` operator is unavailable.
+| Point the application DNS entries at the worker. Restart CoreDNS if needed.
 
 | 6
-| Order `Ready`; `osac get cluster` shows `READY`
-| Verify the cluster
+| The order is `Ready` and `osac get cluster` shows `READY`.
+| Verify the hosted cluster.
 |===
 +
 [NOTE]
 ====
-Every step after this one exists only because this lab uses `dns.noop` (no Route53) and a worker on a private libvirt network. On a platform with real DNS and a routed provisioning network, the order goes from stage 1 to stage 6 with no intervention.
+The lab uses `dns.noop` and a worker on a private libvirt network. The following steps supply the DNS and network configuration needed for this environment.
 ====
 
 . Check the tenant's default subnet:
@@ -704,14 +697,14 @@ NAME           VIRTUALNETWORK                         IPV4CIDR        READY     
 subnet-cmth7   01a1af73-fe10-7b36-99f1-ff3806f2d067   10.200.0.0/20   ProvisioningDisabled   4h10m
 ----
 +
-In this lab the subnet settles on `ProvisioningDisabled` and stays there — the fabric integration that would drive it to `Ready` is not part of this environment. That is expected and does not block the order: the `ClusterUserDefinedNetwork` behind the subnet is already in place, and the `BareMetalInstance` provisions against it. The tenant-facing view agrees — this is the same subnet Alice saw as `READY` in Module 2 through `osac get subnet`.
+On the hub, the subnet normally settles in `ProvisioningDisabled` because this lab has no fabric integration. The backing `ClusterUserDefinedNetwork` is already in place and the bare-metal instance can use it. In the tenant API, this is the same subnet you saw as `READY` in Module 2.
 +
-.If the subnet shows `Failed`, create the fabric-output ConfigMap by hand (expand)
+.Recover a subnet in the `Failed` state
 [%collapsible]
 ====
-`Failed` is a different matter — that one does block provisioning. It means the subnet's fabric-output ConfigMap is missing: the subnet's namespace and `ClusterUserDefinedNetwork` are created, but nothing writes the output ConfigMap the operator expects. The lab provisioning runs a CronJob, `osac-subnet-fabric-output`, that writes the missing ConfigMap for every subnet within about a minute; if it has not, apply it yourself.
+A subnet in `Failed` can block provisioning if its fabric-output ConfigMap is missing. The lab's `osac-subnet-fabric-output` CronJob usually creates that ConfigMap within a minute. If the ConfigMap is still missing, create it manually.
 
-The operator requires every key to be present; the VNI and route values are not used by the CUDN backend:
+Include every key the operator requires. The CUDN backend ignores the VNI and route values:
 
 [source,role=execute]
 ----
@@ -737,10 +730,10 @@ data:
 EOF
 ----
 
-The subnet leaves `Failed` within about a minute.
+The subnet should leave `Failed` within about a minute.
 ====
 
-. Wait for MetalLB to assign the hosted cluster's API VIP, then publish `api` and `api-int` in the libvirt DNS on the BMF host. The worker resolves names through libvirt's dnsmasq at `192.168.122.1`, and with `dns.noop` nothing else publishes these records:
+. Wait for MetalLB to assign the API VIP. Then publish `api` and `api-int` in libvirt DNS on the BMF host. The worker resolves these names through libvirt's dnsmasq at `192.168.122.1`:
 +
 [source,role=execute]
 ----
@@ -763,10 +756,10 @@ Updated network default persistent config and live state
 +
 [NOTE]
 ====
-Each order gets the next free address from the MetalLB pool (`10.10.10.240`-`10.10.10.250`). Always read the VIP; do not assume `.240`. If you repeat the lab with a new order, remove stale entries first with `virsh net-update default delete dns-host ...` using the same XML.
+Each order gets the next free address from the MetalLB pool (`10.10.10.240`–`10.10.10.250`). Read the assigned VIP each time. For a new order after repeating the lab, remove stale records with `virsh net-update default delete dns-host ...` using the same XML.
 ====
 
-. Wait for Ironic to write RHCOS to the worker's disk. The bare metal host goes `available` → `provisioning` → `provisioned` and the bare metal instance becomes `Ready`. Initially you will only see the bare metal host - later the bare metal instance will appear as well. Overall, this takes approximately 5-10 minutes:
+. Wait for Ironic to write RHCOS to the worker's disk. The host moves from `available` through `provisioning` to `provisioned`. The bare-metal instance appears later and becomes `Ready`. This usually takes 5–10 minutes:
 +
 [source,role=execute]
 ----
@@ -782,9 +775,9 @@ NAME                                                                           P
 baremetalinstance.osac.openshift.io/bmi-01a15ee2-6fa6-7143-b255-f6d0acab0642   Ready   osac.templates.bm_host_provisioning   metal3      osac/virtual-bmh-1
 ----
 +
-Press kbd:[Ctrl+C] when the bare metal host shows `provisioned` and the bare metal instance shows `Ready`. Reaching `provisioned` confirms that Ironic reached the IPA agent on port `9999` (Exercise 3). Do *not* `virsh destroy` the VM and do *not* place a second order while the host is `provisioning`.
+Press kbd:[Ctrl+C] when the host shows `provisioned` and the instance shows `Ready`. This confirms that Ironic reached the IPA agent on port `9999`. While provisioning is in progress, leave the VM running and wait for the existing order to finish.
 
-. Record the worker's guest IP; the next steps use it:
+. Record the worker's guest IP address:
 +
 [source,role=execute]
 ----
@@ -797,10 +790,10 @@ echo "GUEST_IP=${GUEST_IP}"
 GUEST_IP=192.168.122.207
 ----
 +
-.If the BMH stays in `provisioning` for more than 10 minutes (expand)
+.Troubleshoot a host that stays in `provisioning` for more than 10 minutes
 [%collapsible]
 ====
-Check whether Ironic can reach the IPA agent. Run this only while the BMH is still `provisioning`; the agent stops listening once the host reboots into RHCOS:
+Check whether Ironic can reach the IPA agent. Run this check while the host is still `provisioning`. The agent stops listening after the host reboots into RHCOS:
 
 [source,role=execute]
 ----
@@ -810,12 +803,12 @@ oc debug node/${METAL3_NODE} -q -- nsenter -a -t 1 -- \
   curl -k -sS -m 5 -o /dev/null -w '%{http_code}\n' https://${GUEST_IP}:9999/
 ----
 
-Any of `200`, `401`, `403`, or `404` means the path works and Ironic is just still writing the image. `000` means the route or a firewall rule from Exercise 3 is missing; re-run the Exercise 3 checks and apply the manual fallback. If the bare metal host has already fallen back to `deprovisioning`, do not create a second order; fix the path and the order retries on its own.
+Codes `200`, `401`, `403`, and `404` confirm that Ironic can reach the agent. If the code is `000`, repeat the route and firewall checks in Exercise 3 and apply the manual configuration if needed. If the host has moved to `deprovisioning`, fix the network path and allow the existing order to retry.
 ====
 
-. Wait for the worker to boot the discovery agent. When the bare metal host is `provisioned`, the worker boots the discovery agent and an `Agent` named after the VM's UUID appears in `osac`.
+. Wait for the worker to boot the discovery agent. After the host reaches `provisioned`, an `Agent` named after the VM's UUID appears in the `osac` namespace.
 +
-Get the agent's UUID from the last part of the bare metal host's BMC address (the Redfish system ID is the libvirt VM's UUID):
+Get the agent's UUID from the last part of the host's BMC address. The Redfish system ID is also the libvirt VM's UUID:
 +
 [source,role=execute]
 ----
@@ -828,16 +821,16 @@ echo "AGENT=${AGENT}"
 AGENT=b0dc76ad-3be1-4fc3-9611-20bac4b6bb95
 ----
 +
-Wait until the agent appears:
+Watch for the agent to appear:
 +
 [source,role=execute]
 ----
 watch -n 15 "oc get bmh virtual-bmh-1 -n osac; oc get agent -n osac"
 ----
 +
-Press kbd:[Ctrl+C] as soon as the agent is listed. Its `STAGE` is still empty at this point.
+Press kbd:[Ctrl+C] when the agent appears. At this point, its `STAGE` column is still empty.
 
-. Check why the agent cannot start installing. With `dns.noop`, nothing publishes DNS records for the hosted cluster, so the agent's DNS validations fail and it reports `insufficient`:
+. Check the agent's DNS validation results. With `dns.noop`, the hosted cluster does not publish DNS records automatically. The agent reports `insufficient` when its DNS checks fail:
 +
 [source,role=execute]
 ----
@@ -852,9 +845,9 @@ insufficient
 Couldn't resolve domain name *.apps.order-t4p9r.hosted.cluster-46z6n.dyn.redhatworkshops.io on the host. To continue installation, create the necessary DNS entries to resolve this domain name to your cluster's application ingress IP address
 ----
 +
-`api` already resolves through the libvirt DNS record you added, but the agent also checks a wildcard name under `*.apps`, and libvirt's per-name `dns-host` records cannot express a wildcard.
+The `api` name resolves through the libvirt record you added. The agent also checks a name under `*.apps`. The per-name libvirt records support only individual hostnames.
 
-. Check that you can reach the worker over SSH. The worker sits on the libvirt network behind the BMF host, so the lab provides a helper, `guest_ssh`, that jumps through the BMF host as `core`. The lab provisioning adds it to your `~/.bashrc`:
+. Verify that you can reach the worker over SSH. The lab adds a `guest_ssh` helper to `~/.bashrc` that connects as `core` through the BMF host:
 +
 [source,role=execute]
 ----
@@ -866,12 +859,12 @@ guest_ssh hostname
 localhost.localdomain
 ----
 +
-The command prints the worker's hostname. If it hangs or asks for a password, the worker is not reachable yet; wait a minute and try again.
+The command prints the worker's hostname. If it hangs or asks for a password, wait a minute and retry.
 +
-.How `guest_ssh` works, and what to do if it is missing (expand)
+.Define the `guest_ssh` helper if it is missing
 [%collapsible]
 ====
-`guest_ssh` looks up the worker's IP from the `virtual-bmh-1` bare metal host (or uses `GUEST_IP` if it is set), then opens an SSH session to `core@<guest-ip>` with your lab key, using the BMF host as a jump host. Host key checks are off because the worker presents a new host key after every reinstall.
+`guest_ssh` uses `GUEST_IP` when set or looks up the worker IP from `virtual-bmh-1`. It connects to `core@<guest-ip>` using your lab SSH key and the BMF host as a jump host. The helper skips host key checks because the worker gets a new host key after each reinstall.
 
 If `type guest_ssh` reports `not found`, define it in your current shell:
 
@@ -886,7 +879,7 @@ guest_ssh() {
 ----
 ====
 
-. Give the worker a temporary wildcard DNS entry for the whole hosted domain, then restart the agent so it re-runs its validations. The entry points every name under `${DOMAIN}` at the API VIP, which is enough for the validations to pass. The script refuses to run if the worker has already booted into the installed OS:
+. Configure temporary wildcard DNS on the worker and restart its discovery agent to rerun validation. The entry maps names under `${DOMAIN}` to the API VIP. The script stops if the worker has already booted into the installed operating system:
 +
 [source,role=execute]
 ----
@@ -911,9 +904,9 @@ EOF
 10.10.10.240    probe.apps.order-t4p9r.hosted.cluster-46z6n.dyn.redhatworkshops.io
 ----
 +
-The reboot after installation wipes these temporary files, which is intentional: the installed cluster must use libvirt DNS directly. Do *not* restart NetworkManager or the agent once the agent's state is `installing`.
+After installation, the reboot removes the temporary files and the installed cluster uses libvirt DNS directly. Once the agent reaches `installing`, leave NetworkManager and the agent running.
 
-. Now the agent should continue with the installation. Wait for the agent to install the worker and join the hosted cluster. The agent's `STAGE` goes `Writing image to disk` → `Rebooting` → `Joined` → `Done`:
+. Wait for the agent to install the worker and join it to the hosted cluster. The `STAGE` column progresses through `Writing image disk`, `Rebooting`, `Joined`, and `Done`:
 +
 [source,role=execute]
 ----
@@ -929,26 +922,26 @@ NAME                                   CLUSTER       APPROVED   ROLE     STAGE
 b0dc76ad-3be1-4fc3-9611-20bac4b6bb95   order-4shw4   true       worker   Done
 ----
 +
-The first stage should be `Writing image to disk`. *It takes a few minutes for this stage to appear*. Keep waiting for the agent to progress through each stage. Press kbd:[Ctrl+C] when the `STAGE` shows `Done`. This usually takes 10-15 minutes.
+The first stage can take a few minutes to appear. Keep watching until `STAGE` shows `Done`, then press kbd:[Ctrl+C]. Installation usually takes 10–15 minutes.
 
-. Connect to the hosted cluster. Its admin kubeconfig is stored as a secret in the hosted control plane namespace on the hub. Extract it to `/tmp/${ORDER}`:
+. Extract the hosted cluster's admin kubeconfig to `/tmp/${ORDER}`. The source Secret is in the hosted control plane namespace on the hub:
 +
 [source,role=execute]
 ----
 oc extract secret/${ORDER}-admin-kubeconfig -n ${HCP_NS} --to=/tmp/${ORDER} --confirm
 ----
 +
-The kubeconfig points at `api.<domain>`, which the bastion cannot resolve. The lab provides a helper, `guest_oc`, that runs `oc` against the hosted cluster through the API VIP instead. The lab provisioning adds it to your `~/.bashrc`. Try it:
+The kubeconfig uses `api.<domain>`, which the bastion cannot resolve. Use the lab's `guest_oc` helper in `~/.bashrc` to connect through the API VIP:
 +
 [source,role=execute]
 ----
 guest_oc get clusterversion
 ----
 +
-.How `guest_oc` works, and what to do if it is missing (expand)
+.Define the `guest_oc` helper if it is missing
 [%collapsible]
 ====
-`guest_oc` finds the newest `ClusterOrder` (or uses `ORDER` if it is set), looks up that hosted cluster's API VIP, extracts the admin kubeconfig to `/tmp/<order>/kubeconfig` if it is not there yet, and runs `oc` with that kubeconfig against `https://<vip>:6443`. TLS verification is skipped because the API certificate does not include the VIP.
+`guest_oc` uses `ORDER` when set or finds the newest `ClusterOrder`. It looks up the hosted cluster's API VIP, extracts the admin kubeconfig to `/tmp/<order>/kubeconfig` if needed, and runs `oc` against `https://<vip>:6443`. The helper skips TLS verification because the API certificate covers the hostname.
 
 If `type guest_oc` reports `not found`, define it in your current shell:
 
@@ -980,7 +973,7 @@ NAME                STATUS   ROLES    AGE   VERSION
 +
 Press kbd:[Ctrl+C] when the node shows `Ready`.
 
-. Link the node to the hub's record of the machine. The worker is running, but the order does not count it yet. Check the hub:
+. Link the worker node to its matching `Machine` on the hub. First, check the hub's view of the worker:
 +
 [source,role=execute]
 ----
@@ -996,14 +989,9 @@ NAMESPACE          NAME                           CLUSTER       DESIRED NODES   
 osac-order-t4p9r   nodepool-order-t4p9r-workers   order-t4p9r   1                               False         False        4.22.0    False             False            Scaling up MachineSet to 1 replicas (actual 0)
 ----
 +
-Here is what is going on:
+HyperShift matches the hosted cluster's `Node` to the hub's `Machine` using their provider IDs. On the hub, the `Machine` shows `agent://<agent-uuid>` in `PROVIDERID`. In this lab build, the worker's `spec.providerID` can be empty, preventing HyperShift from filling in `NODENAME` and counting the worker in the NodePool.
 +
-* HyperShift tracks each worker on the hub as a `Machine`. The `Machine` records which physical host it uses in its `PROVIDERID` field. Here that is `agent://` plus the agent's UUID.
-* In the hosted cluster, every `Node` has a matching field, `spec.providerID`.
-* HyperShift pairs a `Machine` with its `Node` by matching these two values. Only then does it fill in `NODENAME` and count the worker in the NodePool.
-* The component that normally sets the `Node`'s value does not do so in this build, so the field is empty, the `Machine` has no `NODENAME`, and the NodePool stays at no current nodes.
-+
-Set the node's `providerID` to the same value the `Machine` has:
+Set the node's `spec.providerID` to the same value as the `Machine`:
 +
 [source,role=execute]
 ----
@@ -1024,9 +1012,9 @@ node/52-54-00-ca-aa-01 patched
 providerID after:  'agent://5e01492e-95f0-471e-ac40-14f06a36fc60'
 ----
 +
-The empty value before the patch is the problem you are fixing. The patch does not read it; it writes `agent://` plus the agent UUID you saved earlier in `AGENT`, the same value the hub `Machine` shows in `PROVIDERID`. If the value before the patch already shows `agent://...`, the patch changes nothing.
+The patch uses the UUID you saved in `AGENT` to set `agent://<agent-uuid>`. If the node already has the matching ID, the value stays the same.
 +
-Within a minute the hub pairs the two:
+Within about a minute, the `Machine` should show the worker under `NODENAME`:
 +
 [source,role=execute]
 ----
@@ -1042,9 +1030,9 @@ NAMESPACE          NAME                           CLUSTER       DESIRED NODES   
 osac-order-t4p9r   nodepool-order-t4p9r-workers   order-t4p9r   1               1               False         False        4.22.0    False             False
 ----
 
-. Point the cluster's `*.apps` routes at the worker. The ingress controller pod runs on the worker, not on the API VIP. Until `console`, `oauth` and `canary` resolve to the worker, the `console` cluster operator stays unavailable and the order never becomes `Ready`.
+. Point the hosted cluster's application DNS records at the worker where its ingress controller runs. The `console` operator stays unavailable until the `console`, `oauth`, and `canary` hostnames resolve to the worker:
 +
-Add the records to libvirt DNS, then make sure the worker uses libvirt DNS directly so CoreDNS inside the cluster does too:
+Add the records to libvirt DNS. Configure the worker to use libvirt DNS directly so the cluster's CoreDNS can use it too:
 +
 [source,role=execute]
 ----
@@ -1061,7 +1049,7 @@ Updated network default persistent config and live state
 nameserver 192.168.122.1
 ----
 
-. Watch the cluster operators and the order:
+. Watch the cluster operators and the order status:
 +
 [source,role=execute]
 ----
@@ -1077,10 +1065,10 @@ NAME          TEMPLATE                      PHASE
 order-t4p9r   osac.templates.ocp_ci_small   Ready
 ----
 +
-.If `console` stays unavailable for more than 5 minutes (expand)
+.Troubleshoot a `console` operator that stays unavailable for more than five minutes
 [%collapsible]
 ====
-Check the console operator log. `server misbehaving` on `172.31.0.10` means CoreDNS started while the worker still pointed at the temporary resolver. Recreate the DNS and console operator pods:
+Check the `console` operator logs. A `server misbehaving` error for `172.31.0.10` indicates that CoreDNS started while the worker was still using the temporary resolver. Recreate the DNS and console operator pods:
 
 [source,role=execute]
 ----
@@ -1091,9 +1079,9 @@ guest_oc delete pod -n openshift-console-operator --all
 ----
 ====
 +
-Press kbd:[Ctrl+C] when the order shows `Ready`. End to end, provisioning typically takes 30-45 minutes.
+When the order shows `Ready`, press kbd:[Ctrl+C]. Provisioning usually takes 30–45 minutes from order to readiness.
 
-. Verify the cluster from the platform side side:
+. Verify the cluster state through the Red Hat cloud extensions API:
 +
 [source,role=execute]
 ----
@@ -1119,7 +1107,7 @@ NAMESPACE          NAME          VERSION   CP VERSION   KUBECONFIG              
 osac-order-t4p9r   order-t4p9r   4.22.0    4.22.0       order-t4p9r-admin-kubeconfig   Completed   True        False         The hosted control plane is available
 ----
 
-. Verify the cluster from within the cluster:
+. Check the node and cluster version from within the hosted cluster:
 +
 [source,role=execute]
 ----
@@ -1135,30 +1123,28 @@ NAME                STATUS   ROLES    AGE   VERSION   INTERNAL-IP       EXTERNAL
 52-54-00-ca-aa-01   Ready    worker   30m   v1.35.5   192.168.122.207   <none>        Red Hat Enterprise Linux CoreOS 9.8.20260520-0 (Plow)   5.14.0-687.11.1.el9_8.x86_64   cri-o://1.35.3-13.rhaos4.22.git5a749ba.el9
 ----
 +
-A single worker node at `Ready` and an `Available` cluster version confirm that the hosted cluster is operational.
+Confirm that one worker node shows `Ready` and the cluster version is `Available`.
 
-.Troubleshooting: operator errors after about 2 hours (expand)
+.Troubleshoot expired fulfillment service tokens
 [%collapsible]
 ====
-If the order stalls and the `osac-operator` log shows `requesting fulfillment access token failed` (for storage, virtual networks, or network classes), the operator's service token has expired. Restart the three components and the order resumes on its next retry:
+If the order stalls and the `osac-operator` logs show `requesting fulfillment access token failed` for storage or networking resources, the operator's service token may have expired. Restart the three deployments so the order can resume on its next retry:
 
 [source,role=execute]
 ----
 oc rollout restart deployment/osac-operator deployment/fulfillment-controller deployment/fulfillment-grpc-server -n osac
 ----
 
-A failed `osac-create-hosted-cluster` AAP job is retried automatically with back-off; do not create a second order.
+A failed `osac-create-hosted-cluster` Ansible Automation Platform job retries automatically with backoff. Wait for the existing order to retry.
 ====
 
 == Exercise 6: Access the hosted cluster
 
-The hosted cluster is running, but nothing outside the lab can reach it yet. This lab uses `dns.noop`, so OSAC never publishes DNS records for the cluster's API or `*.apps` domain. The API VIP (`10.10.10.240`) and the worker (`192.168.122.0/24`) are on private networks.
-
-In this exercise you publish both through the hub cluster's router. The hub's `*.apps` wildcard already resolves publicly, and HyperShift already publishes the hosted cluster's OAuth server as a hub route, so logging in works once the API and console are reachable. On a production platform with a real DNS driver, OSAC publishes these endpoints itself and this exercise is not needed.
+The hosted cluster's API VIP and worker are on private lab networks. Since this lab uses `dns.noop`, you'll publish the API and console through the hub's ingress router. The hub already has public wildcard DNS for its application domain, and HyperShift already publishes the hosted cluster's OAuth server there. Once the API and console routes are reachable, you can sign in.
 
 === Steps
 
-. Set the variables used throughout this exercise and create a hub namespace for the access routes. The commands look everything up from the cluster, so this works even in a new terminal. If you open a new terminal later in this exercise, run this step again first (ignore the `AlreadyExists` error for the namespace):
+. Load the values for this exercise and create the hub namespace for the access routes. If you open a new terminal, repeat this step to restore the variables. You can ignore an `AlreadyExists` error for the namespace:
 +
 [source,role=execute]
 ----
@@ -1190,7 +1176,7 @@ CONSOLE_HOST=console-order-4shw4.apps.cluster-kpxfr.dyn.redhatworkshops.io
 namespace/osac-hosted-access created
 ----
 
-. Publish the API. A `Service` without a selector plus an `EndpointSlice` lets the hub router forward to an address outside the cluster, here the API VIP. The `Route` uses `passthrough` TLS, so the hosted cluster's API server terminates TLS itself:
+. Publish the API through the hub router. Create a selectorless `Service` and an `EndpointSlice` that points to the API VIP. The `Route` uses `passthrough` TLS so the hosted cluster's API server terminates TLS:
 +
 [source,role=execute]
 ----
@@ -1246,7 +1232,7 @@ endpointslice.discovery.k8s.io/api-order-t4p9r created
 route.route.openshift.io/api-order-t4p9r created
 ----
 
-. Test the hosted cluster's API through the new route. You do not need to log in again: the hosted cluster's admin kubeconfig (extracted in the first step of this exercise) authenticates with a client certificate, and the `passthrough` route hands the TLS connection to the API server unchanged. Point the same kubeconfig at the public hostname instead of the VIP. The API server's certificate does not include the new hostname, so skip TLS verification:
+. Test the hosted cluster's API through its new route. The admin kubeconfig authenticates with a client certificate. The route passes TLS through to the API server, which presents a certificate for the cluster's original hostname. Skip TLS verification for this lab check against the new hostname:
 +
 [source,role=execute]
 ----
@@ -1262,9 +1248,9 @@ NAME                STATUS   ROLES    AGE   VERSION
 52-54-00-ca-aa-01   Ready    worker   80m   v1.35.5
 ----
 +
-This URL works from anywhere, including your laptop, as long as you have the kubeconfig.
+You can use this URL from outside the lab with the hosted cluster's kubeconfig.
 
-. Check that the hub can reach the worker's ingress router. The lab provisioning adds the route and firewall rules this needs: a route to `192.168.122.0/24` on all hub nodes, and `tcp 443` allowed from the hub to the guests on the BMF host. Any HTTP code other than `000` means the path works:
+. Verify that the hub can reach the worker's ingress router. The hub nodes need a route to `192.168.122.0/24`, and the BMF host must allow TCP port `443` to the guests:
 +
 [source,role=execute]
 ----
@@ -1279,14 +1265,12 @@ oc debug node/${ROUTER_NODE} -q -- nsenter -a -t 1 -- \
 503
 ----
 +
-`503` is the expected answer: the request reached the hosted cluster's own router, but a bare IP address does not match any route, so the router replies "Application is not available". If you get `000`, the hub-side route or the BMF firewall rule for port `443` is missing.
+Expect `503`. It confirms that the request reached the hosted cluster's router, which has no route for the bare IP address. If the command returns `000`, check the hub route and the BMF firewall rule.
 +
-.If the check returns `000`, open the path by hand (expand)
+.Restore the route or firewall rule if the check returns `000`
 [%collapsible]
 ====
-Two pieces are needed for the hub router to reach the worker's ingress router at `<guest-ip>:443`.
-
-*1. A route from every hub node to the guest network.* The hub's ingress routers run with `hostNetwork: true` on the worker nodes, so they use each node's own routing table. The lab provisioning adds `192.168.122.0/24 via 10.10.10.2 dev br-ex` (`10.10.10.2` is the BMF host) on every node through the `osac-guest-route` MachineConfigs. Check it, and add it by hand if it is missing:
+The hub ingress routers use `hostNetwork: true` and use their worker nodes' routing tables. The `osac-guest-route` MachineConfigs add `192.168.122.0/24 via 10.10.10.2 dev br-ex` on each node. Check for the route and add it manually if it is missing:
 
 [source,role=execute]
 ----
@@ -1297,7 +1281,7 @@ for NODE in $(oc get nodes -o name); do
 done
 ----
 
-*2. A firewall rule on the BMF host that lets the traffic through.* Packets from the hub arrive on the BMF host's `enp2s0` (hub network) and leave on `virbr0` (libvirt bridge). The BMF host's forwarding chain `inet filter forward` has policy `drop`, so it needs an accept rule for ports `80` and `443` towards the guests. The libvirt network runs in `open` forward mode, so there is no separate libvirt firewall to open:
+On the BMF host, packets arrive on `enp2s0` and leave on the `virbr0` bridge. The `inet filter forward` chain drops traffic by default. Allow forwarding to the guests on ports `80` and `443`:
 
 [source,role=execute]
 ----
@@ -1308,10 +1292,10 @@ nft list chain inet filter forward | grep 'dport'
 EOF
 ----
 
-These manual changes do not survive a reboot. Run the check above again; it now returns `503`.
+These manual changes are lost on reboot. Repeat the connectivity check and look for `503`.
 ====
 
-. Publish the console on the hub. This uses the same pattern as the API, pointing at the worker's ingress router on port `443`. Create it before you rename the console in the next step, because the console operator checks the new URL as soon as you change it:
+. Publish the console through the hub router, using the same pattern as the API route. Point it at the worker's ingress router on port `443`. Create the route before changing the console hostname because the console operator checks the new URL as soon as the hostname changes:
 +
 [source,role=execute]
 ----
@@ -1367,12 +1351,12 @@ endpointslice.discovery.k8s.io/console-order-t4p9r created
 route.route.openshift.io/console-order-t4p9r created
 ----
 
-. Provide a trusted TLS certificate for the console's public hostname. The hosted cluster's own router only has a certificate for `*.apps.<order>.hosted...`, which does not match the new name. The console operator checks its route over TLS and reports `Available=False` until the certificate matches, and the order does not become `Ready` while that is the case.
+. Provide a trusted TLS certificate for the console's new public hostname. The hosted cluster's existing ingress certificate covers its own `*.apps.<order>.hosted...` domain. The console operator reports `Available=False` if the certificate does not match the new hostname.
 +
-The hub's own ingress certificate is a publicly trusted wildcard for `*.apps.cluster-<guid>...`, which covers the console's new hostname. Reuse it. It is needed in two places:
+The lab's hub wildcard certificate covers the new hostname. Copy it to these namespaces:
 +
-* in the `HostedCluster` namespace on the hub, because HyperShift only accepts a serving certificate secret that exists next to the `HostedCluster`, and
-* in the hosted cluster's `openshift-config` namespace, where the console operator reads it. Ordinary secrets can be created there; only the cluster-wide `config.openshift.io` objects are managed from the hub.
+* The `HostedCluster` namespace on the hub, where HyperShift looks up serving certificate Secrets.
+* The `openshift-config` namespace in the hosted cluster, where the console operator reads the certificate.
 +
 [source,role=execute]
 ----
@@ -1399,14 +1383,14 @@ secret/console-custom-tls created
 +
 [NOTE]
 ====
-This copies the hub's wildcard private key into the tenant's cluster. That is acceptable in a disposable lab, but not something to do on a shared platform. There, OSAC's DNS integration would publish the hosted cluster's own `*.apps` domain with its own certificate.
+This disposable lab shares the hub wildcard private key with the hosted cluster. On a shared platform, publish the hosted cluster's own application domain with a certificate scoped to that cluster.
 
-Do not request a separate certificate for the console hostname from the hub's DNS-validating ACME issuer. In this environment the DNS provider can leave the `_acme-challenge` record behind, and while it exists the hostname no longer resolves through the wildcard.
+Use the existing wildcard certificate for this exercise. The lab's DNS provider can retain an `_acme-challenge` record after a separate certificate request, which prevents the console hostname from resolving through the wildcard.
 ====
 
-. Give the hosted cluster's console the public hostname and the certificate. The hub router passes the request through unchanged, so the hosted cluster's own router must recognize the new name. The `componentRoutes` setting tells the console operator to serve the console under that hostname, with the certificate from `console-custom-tls`, and to register the hostname as an OAuth redirect.
+. Configure the public console hostname and certificate. Set `componentRoutes` to tell the hosted cluster's console operator which name to serve, which certificate to use, and which hostname to register for the OAuth redirect.
 +
-In a hosted cluster you cannot edit cluster-wide configuration such as `ingresses.config/cluster` directly. A policy rejects the change and asks you to "modify the resource in the HostedCluster object", because the hosted control plane owns that configuration and copies it from the `HostedCluster` object on the hub. So you set `componentRoutes` in the `HostedCluster` spec:
+Edit the `HostedCluster` spec on the hub. The hosted control plane copies the setting into the hosted cluster's `ingresses.config/cluster` configuration:
 +
 [source,role=execute]
 ----
@@ -1416,9 +1400,9 @@ oc patch hostedcluster ${ORDER} -n ${HCP_NS} --type merge -p \
 watch -n 10 "oc --kubeconfig=/tmp/${ORDER}/kubeconfig --server=https://${VIP}:6443 --insecure-skip-tls-verify get route -n openshift-console; oc --kubeconfig=/tmp/${ORDER}/kubeconfig --server=https://${VIP}:6443 --insecure-skip-tls-verify get co console"
 ----
 +
-Press kbd:[Ctrl+C] when a `console-custom` route shows the new hostname and the `console` operator is `Available`. This takes 1-3 minutes: the hosted control plane first copies the setting into the hosted cluster, then the console operator updates the route and checks it.
+Press kbd:[Ctrl+C] when the `console-custom` route shows the new hostname and the `console` operator is `Available`. Allow 1–3 minutes for HyperShift to copy the setting and the console operator to update and check the route.
 
-. Give the hosted cluster's OAuth server the same trusted certificate. When you log in, the console sends the browser to the hosted cluster's OAuth server, which HyperShift publishes as a `passthrough` route on the hub (`oauth-<hcp-namespace>.apps...`). By default that server presents a certificate from the hosted cluster's internal CA, so the browser warns and `oc login` refuses it. The hub wildcard certificate also covers the OAuth hostname, so add it as a named serving certificate. HyperShift hands named certificates to both the API server and the OAuth server, and picks the right one by hostname:
+. Give the hosted cluster's OAuth server a trusted certificate. When you sign in, the console redirects your browser to the OAuth server's passthrough route on the hub (`oauth-<hcp-namespace>.apps...`). The hub wildcard certificate covers that hostname. Add it as a named serving certificate so HyperShift can present it for the OAuth route:
 +
 [source,role=execute]
 ----
@@ -1435,7 +1419,7 @@ OAUTH_HOST=oauth-osac-order-t4p9r-order-t4p9r.apps.cluster-46z6n.dyn.redhatworks
 hostedcluster.hypershift.openshift.io/order-t4p9r patched
 ----
 +
-This rolls out the hosted cluster's API server and OAuth server again. For about two minutes, logins fail with `400` or `500` errors while the OAuth server reconnects. Wait until the OAuth route presents the trusted certificate and the login page answers:
+This change redeploys the hosted cluster's API server and OAuth server. Sign-in can return `400` or `500` for about two minutes while the services reconnect. Wait for the OAuth route to present the trusted certificate and respond:
 +
 [source,role=execute]
 ----
@@ -1459,7 +1443,7 @@ echo "https://${CONSOLE_HOST}"
 echo "kubeadmin / ${KUBEADMIN_PASSWORD}"
 ----
 +
-Both the console and the OAuth login page use the hub's trusted wildcard certificate, so the browser shows no certificate warning. Choose *kube:admin* and log in with the password above.
+Open the console URL printed by the command. Choose *kube:admin* and sign in with the displayed password.
 +
 You now see the console of the cluster that Alice ordered, running on the bare-metal worker you registered in Exercise 3.
 
@@ -1468,22 +1452,22 @@ You now see the console of the cluster that Alice ordered, running on the bare-m
 Review what you completed in this module:
 
 * [x] Validated the Sushy Redfish emulator on the BMF host
-* [x] Patched Metal3 to watch BareMetalHosts in all namespaces and waited for its webhook
+* [x] Verified that Metal3 watches for `BareMetalHost` resources in all namespaces
 * [x] Verified the fulfillment service uses the `noop` DNS driver for RHDP environments
-* [x] Verified the `k8s-only` NetworkClass has a fabric manager so bare-metal workers can be allocated
-* [x] Created a worker libvirt VM with UEFI (Secure Boot off) on the BMF host
+* [x] Verified that the `k8s-only` NetworkClass has a fabric manager
+* [x] Created a libvirt worker VM with UEFI and Secure Boot disabled
 * [x] Applied a `BareMetalHost` and BMC secret pointing at the Sushy Redfish endpoint
-* [x] Waited for Metal3 / Ironic to inspect and move the BMH to `available`
+* [x] Verified that Metal3 and Ironic inspected the host and marked it `available`
 * [x] Verified the Ironic-to-IPA return path through the BMF host
-* [x] Created and validated `BareMetalInstanceType`, `DiskImage`, `ClusterVersion`, and `ClusterCatalogItem`
-* [x] Ordered a hosted OpenShift cluster as Alice (tenant admin for sai-corp)
-* [x] Supplied the DNS, `providerID`, and ingress workarounds a `dns.noop` lab needs
-* [x] Verified the cluster reached a `Ready` worker node via the guest kubeconfig
-* [x] Published the hosted cluster's API and console through the hub router and logged in as `kubeadmin`
+* [x] Published a cluster catalog item and verified its hardware profile, disk image, and OpenShift release
+* [x] Ordered a hosted OpenShift cluster as Alice
+* [x] Configured lab DNS and linked the worker node to its hub `Machine`
+* [x] Verified that the worker joined the hosted cluster and reached `Ready`
+* [x] Published the hosted cluster's API and console through the hub router and signed in to the console
 
 == Solve the module
 
-If you want to skip the exercises, click the *Solve* button below. This provisions the bare-metal worker host, publishes the cluster catalog objects, orders a hosted cluster as Alice, and publishes its API and console. The cluster order can take some time to reach Ready.
+Click *Solve* to register the worker, publish the cluster catalog objects, order the cluster as Alice, and publish its API and console. Allow time for the cluster to reach `Ready`.
 
 ++++
 <div class="solve-button-placeholder" data-module="module-03"></div>
@@ -1497,21 +1481,18 @@ If you want to skip the exercises, click the *Solve* button below. This provisio
 
 == Module summary
 
-SAI Corp can now provision hosted OpenShift clusters through the OSAC self-service catalog. The platform administrator defined the hardware profile, OS image, release version, and catalog template once; Alice ordered a cluster without touching any infrastructure configuration.
+SAI Corp can now order hosted OpenShift clusters through the service catalog. HyperShift runs the hosted control plane on the hub cluster and provisions the worker on a registered host. In this lab, Sushy and libvirt provide the simulated bare-metal capacity.
 
-**Key takeaways for Sovereign Cloud Corp:**
+The Helm chart has separate feature flags for CaaS and BMaaS. This workflow uses a `BareMetalInstanceType` and bare-metal worker provisioning, which require BMaaS. For cluster orders, use `--catalog-item`. The older `--template` flag is deprecated, and the two flags are mutually exclusive.
 
-* *HyperShift separates control plane from workers*: The hosted control plane runs as pods on the hub cluster; the worker node is a bare-metal host (or a libvirt VM behind Sushy in this lab). This architecture dramatically reduces the footprint of multi-cluster environments.
-* *Sushy + libvirt replaces physical BMCs in the lab*: Sushy emulates a Redfish BMC for each libvirt VM. Ironic interacts with it exactly as it would a real iDRAC or iLO — power-cycle, boot-order, virtual-media ISO. The CaaS workflow is identical for both virtual and physical hardware.
-* *BMaaS and CaaS are independently gated*: The Helm chart controls each service with a feature flag. CaaS can be enabled while BMaaS is off, but the `BareMetalInstanceType` and cluster node provisioning both require BMaaS to be on.
-* *Catalog items decouple ordering from implementation*: The tenant specifies a `--catalog-item` name; the platform controls which template, OCP version, and hardware profile backs it. Sovereign Cloud Corp can update hardware or OCP versions without changing what tenants see in the catalog.
-* *`--catalog-item` replaces `--template` on cluster create*: The `--template` flag is deprecated. Always use `--catalog-item` for cluster orders; the two flags are mutually exclusive.
+Continue to xref:module-04-bmaas.adoc[Module 4] to order a standalone server.
 
-== Appendix: Set up the BMF VM to host bare metal servers
+[[_appendix_set_up_the_bmf_vm_to_host_bare_metal_servers]]
+== Appendix: Set up the BMF host for simulated bare-metal servers
 
 [NOTE]
 ====
-This has already been set up for you in the RHDP lab. You only need to follow these steps if you are running the lab in a different environment or if the Sushy emulator is not responding on the BMF host.
+The RHDP lab already configures the BMF host. Follow these steps if Sushy fails the check in Exercise 1 or you need to configure it in another environment.
 ====
 
 The bare-metal fabric host (`10.10.10.2`) runs libvirt and Sushy. Sushy emulates a Redfish BMC for each libvirt VM, so Ironic can power-cycle and provision them as if they were physical servers.
@@ -1523,7 +1504,7 @@ The bare-metal fabric host (`10.10.10.2`) runs libvirt and Sushy. Sushy emulates
 sudo ssh 10.10.10.2
 ----
 
-. Install the required packages. `python3-libvirt` must be installed on the system (not in the venv) so Sushy can import it:
+. Install the required system packages. Sushy uses the system's `python3-libvirt` package:
 +
 [source,role=execute]
 ----
@@ -1540,7 +1521,7 @@ dnf install -y qemu-kvm libvirt \
 systemctl enable --now virtqemud.socket virtnetworkd.socket virtstoraged.socket
 ----
 
-. Create the Python virtual environment. The `--system-site-packages` flag is required so the venv can import the system `libvirt` module:
+. Create the Python virtual environment with `--system-site-packages` so Sushy can import the system's `libvirt` module:
 +
 [source,role=execute]
 ----
@@ -1577,18 +1558,18 @@ EOF
 virsh list --all
 ----
 +
-.Sample Output
+.Sample output
 ----
 ----
 
-. If the network `default` is not running, start it:
+. Start the `default` network if it is stopped:
 +
 [source,role=execute]
 ----
 virsh net-start default
 ----
 +
-.Sample Output
+.Sample output
 ----
 ----
 
@@ -1612,7 +1593,7 @@ EOF
 systemctl daemon-reload && systemctl enable --now sushy-emulator
 ----
 
-. Create a minimal smoke-test VM (`node1`). This is only a Redfish sanity check — it is not used as a CaaS worker:
+. Create a small test VM named `node1` to verify that Sushy exposes a Redfish system:
 +
 [source,role=execute]
 ----
@@ -1628,9 +1609,9 @@ virt-install --name node1 --memory 1024 --vcpus 2 \
 curl -s http://localhost:8000/redfish/v1/Systems | python3 -m json.tool
 ----
 +
-You should see a system UUID (from `node1`).
+Look for the system UUID of `node1`.
 
-. Remove the smoke test VM if you want to free up resources on the BMF host.
+. Remove the test VM to free resources on the BMF host:
 +
 [source,role=execute]
 ----
@@ -1644,7 +1625,7 @@ virsh destroy node1
 virsh undefine node1 --remove-all-storage
 ----
 
-. Exit back to bastion:
+. Return to the bastion:
 +
 [source,role=execute]
 ----
