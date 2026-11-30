@@ -207,7 +207,7 @@
           ✅ Task 3: Instance type 'small-1-2' is ACTIVE
           ✅ Task 4: Catalog item 'standard-linux-vm' is published
           ✅ Task 5: Virtual network, subnet default-ipv4, and security group default are all READY
-          ✅ Task 6: VM and VMI running, tenant IP assigned, and matching DataVolumes imported
+          ✅ Task 6: VM and VMI running, VM address verified, and matching DataVolumes imported
           ✅ Task 9: Bob can list compute instances and see portal-vm in his project
           ✅ Task 10: Bob cannot list tenant users — PermissionDenied enforced
         error_msg: |

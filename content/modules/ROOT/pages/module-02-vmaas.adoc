@@ -257,7 +257,7 @@ Both commands should return UUIDs. If either returns `null`, wait for the networ
 
 == Exercise 4: Deploy a virtual machine
 
-As Alice, order a virtual machine from the catalog and verify that it reaches `RUNNING` with an IP address on the tenant subnet.
+As Alice, order a virtual machine from the catalog and verify that it reaches `RUNNING` with an IP address.
 
 === Steps
 
@@ -323,7 +323,7 @@ TENANT    NAME       STATE    ADDRESS      ...
 sai-corp  portal-vm  RUNNING  10.200.0.x   ...
 ----
 +
-Repeat the command until the VM shows `RUNNING` and has an IP address in the tenant subnet, such as `10.200.x.x`.
+Repeat the command until the VM shows `RUNNING` and has an IP address. With tenant networking, the address is in the tenant subnet, such as `10.200.x.x`. If the lab template uses KubeVirt's masqueraded pod network, the address is in the OpenShift pod network.
 
 . Verify the underlying KubeVirt resources on the OpenShift cluster:
 +
@@ -461,7 +461,7 @@ Review what you completed in this module:
 * [x] Created a Fedora disk image and a compute instance type as platform building blocks
 * [x] Authored and published a `ComputeInstanceCatalogItem` referencing the OpenShift Virtualization template
 * [x] Deployed a virtual machine from the catalog as tenant administrator Alice
-* [x] Verified the VM reached `RUNNING` state with an IP address on the tenant subnet
+* [x] Verified the VM reached `RUNNING` state with an IP address on its configured network
 * [x] Confirmed the platform boundary: Bob can see the VM in his project but cannot publish a catalog item or define an instance type
 
 == Solve the module
