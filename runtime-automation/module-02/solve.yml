@@ -29,16 +29,8 @@
 
     # Private API, same as the module: reading storage tiers and publishing
     # catalog objects are private-API operations.
-    - name: Login as platform admin (private API)
-      no_log: true
-      ansible.builtin.shell: >-
-        osac --config "$HOME/admin" login --insecure --private
-        --issuer="{{ keycloak_url }}/realms/osac"
-        --flow=password
-        --user={{ osac_admin_user | quote }}
-        --password={{ osac_admin_password | quote }}
-        {{ fulfillment_api_url }}
-      changed_when: false
+    - name: Ensure the platform administrator session is usable
+      ansible.builtin.import_tasks: ../tasks/platform-login.yml
 
     # Storage backend, tier, and the per-tenant storage class are provisioned by the
     # platform — nothing to create here, only wait until the tenant picks them up.
@@ -56,7 +48,23 @@
     # Exercise 2: Publish VM building blocks to the catalog
     # =========================================================================
 
+    - name: Verify the platform storage resources
+      ansible.builtin.import_tasks: storage.yml
+
+    - name: Require the local VM storage configuration
+      ansible.builtin.assert:
+        that: r_vm_storage.rc == 0
+        fail_msg: "{{ r_vm_storage.stderr }}"
+
+    - name: Look up diskimage {{ disk_image_name }}
+      ansible.builtin.command: >-
+        osac --config {{ config_admin | quote }} get diskimage {{ disk_image_name }} -o json
+      register: r_existing_image
+      changed_when: false
+      failed_when: r_existing_image.rc != 0 and 'NotFound' not in r_existing_image.stderr
+
     - name: Create Fedora disk image
+      when: r_existing_image.rc != 0 or (r_existing_image.stdout | from_json) | length == 0
       ansible.builtin.shell: >-
         osac --config "$HOME/admin" create diskimage
         --name {{ disk_image_name }}
@@ -77,7 +85,15 @@
       until: "'AVAILABLE' in r_diskimage_status.stdout"
       changed_when: false
 
+    - name: Look up instancetype {{ instance_type_name }}
+      ansible.builtin.command: >-
+        osac --config {{ config_admin | quote }} get instancetype {{ instance_type_name }} -o json
+      register: r_existing_type
+      changed_when: false
+      failed_when: r_existing_type.rc != 0 and 'NotFound' not in r_existing_type.stderr
+
     - name: Create instance type small-1-2 (1 vCPU, 2 GiB RAM)
+      when: r_existing_type.rc != 0 or (r_existing_type.stdout | from_json) | length == 0
       ansible.builtin.shell: >-
         osac --config "$HOME/admin" create instancetype
         --name {{ instance_type_name }}
@@ -99,13 +115,21 @@
       until: "'ACTIVE' in r_instancetype_status.stdout"
       changed_when: false
 
+    - name: Look up computeinstancecatalogitem {{ catalog_item_name }}
+      ansible.builtin.command: >-
+        osac --config {{ config_admin | quote }} get computeinstancecatalogitem {{ catalog_item_name }} -o json
+      register: r_existing_vm_catalog
+      changed_when: false
+      failed_when: r_existing_vm_catalog.rc != 0 and 'NotFound' not in r_existing_vm_catalog.stderr
+
     - name: Write catalog item YAML to ~/yaml/standard-linux-vm.yaml
+      when: r_existing_vm_catalog.rc != 0 or (r_existing_vm_catalog.stdout | from_json) | length == 0
       ansible.builtin.shell: |
         mkdir -p ${HOME}/yaml
         cat > ${HOME}/yaml/standard-linux-vm.yaml <<'EOF'
         "@type": type.googleapis.com/osac.public.v1.ComputeInstanceCatalogItem
         metadata:
-          name: standard-linux-vm
+          name: {{ catalog_item_name }}
         title: Standard Linux VM
         description: Standard Linux virtual machine for tenant workloads
         template:
@@ -115,6 +139,7 @@
       changed_when: true
 
     - name: Create catalog item from YAML file
+      when: r_existing_vm_catalog.rc != 0 or (r_existing_vm_catalog.stdout | from_json) | length == 0
       ansible.builtin.shell: >-
         osac --config "$HOME/admin" create -f ${HOME}/yaml/standard-linux-vm.yaml
       register: r_catalog_create
@@ -158,7 +183,6 @@
       delay: 5
       until: "'READY' in r_vnet.stdout"
       changed_when: false
-      ignore_errors: true
 
     - name: Wait for subnet default-ipv4 to be READY
       ansible.builtin.shell: >-
@@ -168,7 +192,6 @@
       delay: 5
       until: "'READY' in r_subnet_state.stdout"
       changed_when: false
-      ignore_errors: true
 
     - name: Wait for security group default to be READY
       ansible.builtin.shell: >-
@@ -178,7 +201,6 @@
       delay: 5
       until: "'READY' in r_sg_state.stdout"
       changed_when: false
-      ignore_errors: true
 
     - name: Capture subnet ID
       ansible.builtin.shell: >-
@@ -214,11 +236,20 @@
       ansible.builtin.set_fact:
         catalog_id: "{{ r_catalog_id.stdout | trim }}"
 
+    - name: Look up computeinstance {{ vm_instance_name }}
+      ansible.builtin.command: >-
+        osac --config {{ config_alice | quote }} get computeinstance {{ vm_instance_name }} -o json
+      register: r_existing_vm
+      no_log: true
+      changed_when: false
+      failed_when: r_existing_vm.rc != 0 and 'NotFound' not in r_existing_vm.stderr
+
     - name: Create portal-vm compute instance
+      when: r_existing_vm.rc != 0 or (r_existing_vm.stdout | from_json) | length == 0
       no_log: true
       ansible.builtin.shell: |
         osac --config "$HOME/alice" create computeinstance \
-          --name portal-vm \
+          --name {{ vm_instance_name | quote }} \
           --catalog-item "{{ catalog_id }}" \
           --instance-type {{ instance_type_name }} \
           --disk-image {{ disk_image_name }} \
@@ -238,29 +269,10 @@
         - r_vm_create.rc != 0
         - "'already exists' not in r_vm_create.stderr"
 
-    # Mirrors the module step "watch the DataVolume until it reaches Succeeded".
-    # The tenant namespace holds only this VM's boot disk. items[*] (not items[0])
-    # returns an empty string rather than erroring before the DataVolume exists,
-    # so this also waits it into being.
-    - name: Wait for DataVolume to reach Succeeded (up to 15 min)
-      ansible.builtin.shell: >-
-        oc get dv -n {{ tenant_name }} -o jsonpath='{.items[*].status.phase}'
-      register: r_dv_phase
-      retries: 30
-      delay: 30
-      until: r_dv_phase.stdout | trim == 'Succeeded'
-      changed_when: false
-      ignore_errors: true
-
-    - name: Wait for portal-vm to reach RUNNING state (up to 15 min)
-      ansible.builtin.shell: >-
-        osac --config "$HOME/alice" get computeinstance portal-vm 2>&1
-      register: r_vm_state
-      retries: 30
-      delay: 30
-      until: "'RUNNING' in r_vm_state.stdout"
-      changed_when: false
-      ignore_errors: true
+    - name: Wait for the provisioned VM and its boot disks
+      ansible.builtin.import_tasks: vm-state.yml
+      vars:
+        vm_wait_for_ready: true
 
     # =========================================================================
     # Exercise 5: Verify the platform and tenant boundary as Bob
@@ -291,7 +303,7 @@
       ansible.builtin.shell: osac --config "$HOME/bob" get computeinstance
       register: r_bob_list
       changed_when: false
-      failed_when: r_bob_list.rc != 0
+      failed_when: r_bob_list.rc != 0 or vm_instance_name not in r_bob_list.stdout
 
     # =========================================================================
     # Final status report
@@ -301,13 +313,11 @@
       ansible.builtin.debug:
         msg: |
           === Module 02 Solve Results ===
+          {{ r_vm_readiness.stdout }}
           Tenant sai-corp storage ready:  {{ 'ok' if  'Ready' in r_tenant_status.stdout else 'NOT ok' }}
           Disk image AVAILABLE:           {{ 'ok' if 'AVAILABLE' in r_diskimage_status.stdout else 'NOT ok' }}
           Instance type ACTIVE:           {{ 'ok' if 'ACTIVE' in r_instancetype_status.stdout else 'NOT ok' }}
           Catalog item published:         {{ 'ok' if 'true' in r_catalog_published.stdout else 'NOT ok' }}
           Subnet READY:                   {{ 'ok' if 'READY' in r_subnet_state.stdout else 'NOT ok' }}
           Security group READY:           {{ 'ok' if 'READY' in r_sg_state.stdout else 'NOT ok' }}
-          DataVolume phase:               {{ r_dv_phase.stdout | trim | default('unknown') }}
-          VM state:                       {{ r_vm_state.stdout | trim | default('unknown') }}
-          portal-vm RUNNING:              {{ 'ok' if 'RUNNING' in r_vm_state.stdout else 'NOT ok — VM still starting; click Validate again in a few minutes' }}
           Bob can see portal-vm:          {{ 'ok' if 'portal-vm' in (r_bob_list.stdout | default('')) else 'NOT ok' }}

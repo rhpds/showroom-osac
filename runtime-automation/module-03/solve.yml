@@ -32,37 +32,52 @@
         mode: '0755'
 
     - name: Generate SSH key pair if missing
-      ansible.builtin.shell: test -f ~/.ssh/id_ed25519.pub || ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519
-      changed_when: false
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, '', -f, "{{ bastion_home }}/.ssh/id_ed25519"]
+        creates: "{{ bastion_home }}/.ssh/id_ed25519"
 
-    - name: Extract the cluster pull secret
-      ansible.builtin.shell: >-
-        oc get secret pull-secret -n openshift-config
-        -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d > "$HOME/pull-secret-cluster.json"
-        && test -s "$HOME/pull-secret-cluster.json"
-      changed_when: false
-
-    - name: Login as cloud administrator (private API)
-      no_log: true
-      ansible.builtin.shell: >-
-        osac --config "$HOME/admin" login --insecure --private
-        --flow=password
-        --user={{ osac_admin_user | quote }}
-        --password={{ osac_admin_password | quote }}
-        --issuer="{{ keycloak_url }}/realms/osac"
-        {{ fulfillment_api_url }}
-      changed_when: false
+    - name: Ensure the platform administrator session is usable
+      ansible.builtin.import_tasks: ../tasks/platform-login.yml
 
     # =========================================================================
     # Exercise 2: Configure platform networking
     # =========================================================================
 
-    - name: Let Metal3 watch BareMetalHosts in all namespaces
+    - name: Login as Alice via device flow
+      no_log: true
       ansible.builtin.shell: >-
-        oc patch provisioning provisioning-configuration --type merge
-        -p '{"spec":{"watchAllNamespaces": true}}'
-      register: r_watch
-      changed_when: "'no change' not in r_watch.stdout"
+        {{ device_login_script }}
+        "{{ keycloak_url }}" "{{ fulfillment_api_url }}"
+        "alice" {{ osac_user_password | quote }}
+        "$HOME/alice" "{{ tenant_name }}"
+      changed_when: false
+
+    - name: Verify the lab provisioning prerequisites
+      ansible.builtin.import_tasks: prerequisites.yml
+
+    - name: Read the Metal3 namespace scope
+      ansible.builtin.command: >-
+        oc get provisioning provisioning-configuration -o jsonpath='{.spec.watchAllNamespaces}'
+      register: r_caas_watch
+      changed_when: false
+
+    - name: Read the hosted cluster DNS configuration
+      ansible.builtin.command: oc get cm cluster-fulfillment-ig -n {{ osac_namespace }} -o json
+      register: r_caas_dns
+      changed_when: false
+
+    - name: Require the documented lab provisioning settings
+      vars:
+        dns: "{{ (r_caas_dns.stdout | from_json).data }}"
+      ansible.builtin.assert:
+        that:
+          - r_caas_sushy.status | default(0) == 200
+          - r_caas_inventory.rc == 0
+          - r_caas_network_class.rc == 0
+          - r_caas_watch.stdout == 'true'
+          - dns.get('DNS_CLASS', '') == 'dns.noop.dns'
+          - dns.get('HOSTED_CLUSTER_BASE_DOMAIN', '') | length > 0
+        fail_msg: Check Sushy, the Metal3 inventory and namespace scope, the network class, and the DNS configuration in Exercises 1–2.
 
     - name: Wait for the Metal3 baremetal operator and its webhook
       ansible.builtin.shell: >-
@@ -79,6 +94,43 @@
     # =========================================================================
     # Exercise 3: Provision a bare-metal worker host
     # =========================================================================
+
+    - name: Check whether Alice's cluster already exists
+      ansible.builtin.shell: osac --config "$HOME/alice" get cluster {{ cluster_name }} -o json
+      register: r_existing_cluster
+      changed_when: false
+      failed_when: r_existing_cluster.rc != 0 and 'NotFound' not in r_existing_cluster.stderr
+
+    - name: Normalize Alice's existing cluster lookup
+      vars:
+        result: "{{ (r_existing_cluster.stdout | from_json) if r_existing_cluster.rc == 0 else {} }}"
+      ansible.builtin.set_fact:
+        existing_caas_cluster: "{{ result if result is mapping else result | first | default({}) }}"
+
+    - name: Read the existing CaaS host before making changes
+      ansible.builtin.command: >-
+        oc get bmh {{ vm_name }} -n {{ osac_namespace }} --ignore-not-found -o json
+      register: r_existing_caas_host
+      changed_when: false
+
+    - name: Normalize the CaaS host lookup
+      ansible.builtin.set_fact:
+        existing_caas_host: "{{ (r_existing_caas_host.stdout | from_json) if r_existing_caas_host.stdout | length > 0 else {} }}"
+
+    - name: Refuse to modify a deleting, foreign, or incorrectly labeled host
+      vars:
+        metadata: "{{ existing_caas_host.get('metadata', {}) }}"
+        spec: "{{ existing_caas_host.get('spec', {}) }}"
+        consumer: "{{ (spec.get('consumerRef') or {}).get('name', '') }}"
+      ansible.builtin.assert:
+        that:
+          - not metadata.get('deletionTimestamp')
+          - existing_caas_cluster | length == 0 or existing_caas_cluster.get('metadata', {}).get('tenant', '') == tenant_name
+          - not existing_caas_cluster.get('metadata', {}).get('deletion_timestamp')
+          - consumer | length == 0 or existing_caas_cluster.get('id', '') | length > 0
+          - existing_caas_host | length == 0 or metadata.get('labels', {}).get('osac.openshift.io/host-type', '') == 'default'
+          - existing_caas_host | length == 0 or spec.get('bootMACAddress', '') == vm_mac
+        fail_msg: An existing host or order conflicts with this workshop. Inspect the host's consumer and lab profile before continuing.
 
     - name: Create the worker VM on the BMF host (non-secure-boot UEFI)
       ansible.builtin.shell: |
@@ -97,12 +149,28 @@
       register: r_vm
       changed_when: "'exists' not in r_vm.stdout"
 
+    - name: Verify the worker VM firmware and MAC
+      ansible.builtin.import_tasks: ../tasks/check-libvirt-host.yml
+      vars:
+        lab_vm_name: "{{ vm_name }}"
+        lab_vm_mac: "{{ vm_mac }}"
+
     - name: Get the worker VM UUID
       ansible.builtin.shell: sudo ssh {{ bmf }} virsh -c qemu:///system domuuid {{ vm_name }}
       register: r_vm_uuid
       changed_when: false
 
+    - name: Confirm an existing host points to the expected libvirt VM
+      when: existing_caas_host | length > 0
+      ansible.builtin.assert:
+        that:
+          - >-
+            existing_caas_host.get('spec', {}).get('bmc', {}).get('address', '') ==
+            'redfish-virtualmedia+http://' ~ bmf ~ ':8000/redfish/v1/Systems/' ~ (r_vm_uuid.stdout | trim)
+        fail_msg: The existing CaaS host does not point to the expected worker VM.
+
     - name: Create the BMC secret and the BareMetalHost
+      when: existing_caas_host | length == 0
       no_log: true
       ansible.builtin.shell: |
         oc apply -f - <<EOF
@@ -143,7 +211,9 @@
       ansible.builtin.shell: oc get bmh {{ vm_name }} -n osac -o jsonpath='{.status.provisioning.state}'
       register: r_bmh_state
       changed_when: false
-      until: r_bmh_state.stdout in ['available', 'provisioning', 'provisioned']
+      until: >-
+        r_bmh_state.stdout == 'available' or
+        (existing_caas_cluster | length > 0 and r_bmh_state.stdout in ['provisioning', 'provisioned'])
       retries: 60
       delay: 30
 
@@ -151,11 +221,17 @@
     # Exercise 4: Publish cluster catalog objects
     # =========================================================================
 
+    - name: Look up the existing baremetalinstancetype {{ bmit_name }}
+      ansible.builtin.command: >-
+        osac --config {{ config_admin | quote }} get baremetalinstancetype {{ bmit_name }} -o json
+      register: r_caas_existing_type
+      changed_when: false
+      failed_when: r_caas_existing_type.rc != 0 and 'NotFound' not in r_caas_existing_type.stderr
+
     - name: Create the BareMetalInstanceType
-      ansible.builtin.shell: >-
-        osac --config "$HOME/admin" get baremetalinstancetype | grep -qw {{ bmit_name }}
-        && echo exists
-        || osac --config "$HOME/admin" create baremetalinstancetype
+      when: r_caas_existing_type.rc != 0 or (r_caas_existing_type.stdout | from_json) | length == 0
+      ansible.builtin.command: >-
+        osac --config {{ config_admin | quote }} create baremetalinstancetype
         --name {{ bmit_name }}
         --description "RHDP libvirt+sushy BMH"
         --cpu-cores 4
@@ -167,11 +243,17 @@
       register: r_bmit
       changed_when: "'exists' not in r_bmit.stdout"
 
+    - name: Look up the existing clustercatalogitem {{ catalog_item }}
+      ansible.builtin.command: >-
+        osac --config {{ config_admin | quote }} get clustercatalogitem {{ catalog_item }} -o json
+      register: r_caas_existing_catalog
+      changed_when: false
+      failed_when: r_caas_existing_catalog.rc != 0 and 'NotFound' not in r_caas_existing_catalog.stderr
+
     - name: Create and publish the ClusterCatalogItem
-      ansible.builtin.shell: >-
-        osac --config "$HOME/admin" get clustercatalogitem | grep -qw {{ catalog_item }}
-        && echo exists
-        || osac --config "$HOME/admin" create clustercatalogitem
+      when: r_caas_existing_catalog.rc != 0 or (r_caas_existing_catalog.stdout | from_json) | length == 0
+      ansible.builtin.command: >-
+        osac --config {{ config_admin | quote }} create clustercatalogitem
         --name {{ catalog_item }}
         --title "Hosted CI small"
         --description "Single-replica hosted OCP cluster on bare-metal worker"
@@ -184,16 +266,32 @@
     # Exercise 5: Order a hosted cluster as Alice
     # =========================================================================
 
-    - name: Login as Alice via device flow
-      no_log: true
-      ansible.builtin.shell: >-
-        {{ device_login_script }}
-        "{{ keycloak_url }}" "{{ fulfillment_api_url }}"
-        "alice" {{ osac_user_password | quote }}
-        "$HOME/alice" "{{ tenant_name }}"
+    - name: Check for Alice's existing cluster pull secret
+      ansible.builtin.command: >-
+        osac --config {{ config_alice | quote }} get secret cluster-pull-secret -o json
+      register: r_existing_pull_secret
       changed_when: false
+      failed_when: r_existing_pull_secret.rc != 0 and 'NotFound' not in r_existing_pull_secret.stderr
+      no_log: true
+
+    - name: Read the pull secret only when it needs to be registered
+      when: r_existing_pull_secret.rc != 0 or (r_existing_pull_secret.stdout | from_json) | length == 0
+      ansible.builtin.command: oc get secret pull-secret -n openshift-config -o json
+      register: r_cluster_pull_secret
+      changed_when: false
+      no_log: true
+
+    - name: Save the pull secret with restricted permissions
+      when: r_existing_pull_secret.rc != 0 or (r_existing_pull_secret.stdout | from_json) | length == 0
+      ansible.builtin.copy:
+        dest: "{{ bastion_home }}/pull-secret-cluster.json"
+        content: "{{ (r_cluster_pull_secret.stdout | from_json).data['.dockerconfigjson'] | b64decode }}"
+        mode: '0600'
+      no_log: true
 
     - name: Create Alice's pull secret
+      when: r_existing_pull_secret.rc != 0 or (r_existing_pull_secret.stdout | from_json) | length == 0
+      no_log: true
       ansible.builtin.shell: >-
         osac --config "$HOME/alice" create secret
         --name cluster-pull-secret
@@ -205,14 +303,8 @@
         - r_pull_secret.rc != 0
         - "'already exists' not in r_pull_secret.stderr"
 
-    - name: Check whether Alice's cluster already exists
-      ansible.builtin.shell: osac --config "$HOME/alice" get cluster {{ cluster_name }} -o json
-      register: r_existing_cluster
-      changed_when: false
-      failed_when: false
-
     - name: Place cluster order (once)
-      when: r_existing_cluster.rc != 0 or (r_existing_cluster.stdout | from_json) | length == 0
+      when: existing_caas_cluster | length == 0
       ansible.builtin.shell: >-
         osac --config "$HOME/alice" create cluster
         --name {{ cluster_name }}
@@ -241,43 +333,69 @@
       retries: 20
       delay: 15
 
-    - name: Look up the hosted cluster domain
-      ansible.builtin.shell: oc get cm cluster-fulfillment-ig -n osac -o jsonpath='{.data.HOSTED_CLUSTER_BASE_DOMAIN}'
-      register: r_hosted_base
-      changed_when: false
-
     - name: Set order facts
       ansible.builtin.set_fact:
         order_name: "{{ r_order_name.stdout | trim }}"
         hcp_ns: "osac-{{ r_order_name.stdout | trim }}"
-        domain: "{{ r_order_name.stdout | trim }}.{{ r_hosted_base.stdout | trim }}"
+        domain: "{{ r_order_name.stdout | trim }}.{{ (r_caas_dns.stdout | from_json).data.HOSTED_CLUSTER_BASE_DOMAIN | trim }}"
 
-    - name: Check the tenant subnet (fabric-output ConfigMap workaround)
-      ansible.builtin.shell: oc get subnet -n osac -o jsonpath='{range .items[*]}{.metadata.name}={.status.phase}{"\n"}{end}'
-      register: r_subnets
+    - name: Read the tenant default subnet ID
+      ansible.builtin.command: >-
+        osac --config {{ config_alice | quote }} get subnet default-ipv4 -o json
+      register: r_caas_subnet
       changed_when: false
 
-    - name: Create the missing subnet fabric-output ConfigMap for failed subnets
+    - name: Match the tenant default subnet to its hub resource
+      vars:
+        subnet_id: "{{ (r_caas_subnet.stdout | from_json).id }}"
+      ansible.builtin.command: >-
+        oc get subnet -n {{ osac_namespace }} -l osac.openshift.io/subnet-uuid={{ subnet_id }} -o json
+      register: r_caas_hub_subnets
+      changed_when: false
+
+    - name: Require a unique hub subnet match before applying any workaround
+      ansible.builtin.assert:
+        that: (r_caas_hub_subnets.stdout | from_json).get('items', []) | length == 1
+
+    - name: Identify the tenant hub subnet
+      ansible.builtin.set_fact:
+        caas_hub_subnet: "{{ (r_caas_hub_subnets.stdout | from_json)['items'][0] }}"
+
+    - name: Check the failed subnet's fabric-output ConfigMap
+      when: caas_hub_subnet.get('status', {}).get('phase', '') == 'Failed'
+      ansible.builtin.command: >-
+        oc get configmap subnet-{{ caas_hub_subnet.metadata.name }}-fabric-output
+        -n {{ osac_namespace }} --ignore-not-found -o name
+      register: r_caas_fabric_output
+      changed_when: false
+
+    - name: Create the tenant subnet fabric-output ConfigMap only when missing
+      when:
+        - caas_hub_subnet.get('status', {}).get('phase', '') == 'Failed'
+        - r_caas_fabric_output.stdout | default('') | length == 0
+      vars:
+        subnet_name: "{{ caas_hub_subnet.metadata.name }}"
       ansible.builtin.shell: |
-        oc apply -f - <<EOF
+        oc create -f - <<EOF
         apiVersion: v1
         kind: ConfigMap
         metadata:
-          name: subnet-{{ item.split('=')[0] }}-fabric-output
-          namespace: osac
+          name: subnet-{{ subnet_name }}-fabric-output
+          namespace: {{ osac_namespace }}
         data:
-          namespace: {{ item.split('=')[0] }}
-          cudn_name: {{ item.split('=')[0] }}
+          namespace: {{ subnet_name }}
+          cudn_name: {{ subnet_name }}
           l2_vni: "100"
           l3_vni: "200"
           route_target: "65000:100"
-          vrf_name: {{ item.split('=')[0] }}
+          vrf_name: {{ subnet_name }}
           fabric_reserved_range: 10.200.0.0/28
           dhcp_server_ip: ""
           dhcp_relay_ip: ""
         EOF
-      loop: "{{ r_subnets.stdout_lines | select('search', '=Failed$') | list }}"
-      changed_when: true
+      register: r_fabric_create
+      changed_when: r_fabric_create.rc == 0
+      failed_when: r_fabric_create.rc != 0 and 'AlreadyExists' not in r_fabric_create.stderr
 
     - name: Wait for the hosted cluster API VIP
       ansible.builtin.shell: >-
@@ -313,10 +431,12 @@
       delay: 30
 
     - name: Get the worker guest IP
-      ansible.builtin.shell: oc get bmh {{ vm_name }} -n osac -o jsonpath='{.status.hardware.nics[0].ip}'
+      ansible.builtin.shell: oc get bmh {{ vm_name }} -n {{ osac_namespace }} -o json |
+        jq -er --arg mac {{ vm_mac | quote }} '[.status.hardware.nics[] | select(.mac == $mac) |
+        .ip | strings | select(length > 0 and (contains(":") | not))][0]'
       register: r_guest_ip
       changed_when: false
-      failed_when: r_guest_ip.stdout | length == 0
+      failed_when: r_guest_ip.rc != 0 or r_guest_ip.stdout | length == 0
 
     - name: Set guest facts
       ansible.builtin.set_fact:
@@ -331,13 +451,33 @@
       retries: 40
       delay: 15
 
+    - name: Confirm the worker Agent belongs to this order before configuring the guest
+      ansible.builtin.command: oc get agent {{ agent }} -n {{ osac_namespace }} -o json
+      register: r_agent_owner
+      changed_when: false
+      vars:
+        agent_object: "{{ (r_agent_owner.stdout | from_json) if r_agent_owner.rc == 0 else {} }}"
+        bound_cluster: "{{ (agent_object.get('spec', {}).get('clusterDeploymentName') or {}).get('name', '') }}"
+        labeled_order: "{{ agent_object.get('metadata', {}).get('labels', {}).get('osac.openshift.io/clusterorder', '') }}"
+      until:
+        - bound_cluster in ['', order_name]
+        - labeled_order in ['', order_name]
+        - >-
+          order_name in [bound_cluster, labeled_order] or
+          domain in (agent_object.get('status', {}).get('validationsInfo') | default('', true) | string)
+      retries: 12
+      delay: 10
+
     - name: Give the worker temporary wildcard DNS and restart the agent
+      when: >-
+        (r_agent_owner.stdout | from_json).get('status', {}).get('progress', {}).get('currentStage', '') | length == 0
       ansible.builtin.shell: |
         {{ guest_ssh }} sudo bash -s <<EOF
         if systemctl is-active --quiet kubelet; then
           echo 'The worker already runs the installed OS; nothing to do.'
           exit 0
         fi
+        set -e
         install -d /etc/NetworkManager/dnsmasq.d /etc/NetworkManager/conf.d
         echo 'address=/.{{ domain }}/{{ vip }}' > /etc/NetworkManager/dnsmasq.d/hosted.conf
         printf '[main]\ndns=dnsmasq\n' > /etc/NetworkManager/conf.d/90-dnsmasq.conf
@@ -365,9 +505,19 @@
         state: directory
         mode: '0700'
 
-    - name: Extract the hosted cluster admin kubeconfig
-      ansible.builtin.shell: oc extract secret/{{ order_name }}-admin-kubeconfig -n {{ hcp_ns }} --to=/tmp/{{ order_name }} --confirm
+    - name: Read the hosted admin kubeconfig
+      ansible.builtin.command: >-
+        oc get secret {{ order_name }}-admin-kubeconfig -n {{ hcp_ns }} -o jsonpath='{.data.kubeconfig}'
+      register: r_caas_kubeconfig
+      no_log: true
       changed_when: false
+
+    - name: Save the hosted admin kubeconfig only when it changes
+      ansible.builtin.copy:
+        dest: /tmp/{{ order_name }}/kubeconfig
+        content: "{{ r_caas_kubeconfig.stdout | b64decode }}"
+        mode: '0600'
+      no_log: true
 
     - name: Set guest oc command
       ansible.builtin.set_fact:
@@ -386,10 +536,14 @@
     - name: Link the node to its Machine (providerID)
       ansible.builtin.shell: |
         NODE={{ r_node.stdout.split(' ')[0] }}
-        if [ -z "$({{ guest_oc }} get node ${NODE} -o jsonpath='{.spec.providerID}')" ]; then
-          {{ guest_oc }} patch node ${NODE} --type merge -p '{"spec":{"providerID":"agent://{{ agent }}"}}'
-        else
+        observed=$({{ guest_oc }} get node "${NODE}" -o jsonpath='{.spec.providerID}') || exit
+        if [ "$observed" = "agent://{{ agent }}" ]; then
           echo exists
+        elif [ -z "$observed" ]; then
+          {{ guest_oc }} patch node "${NODE}" --type merge -p '{"spec":{"providerID":"agent://{{ agent }}"}}'
+        else
+          echo 'The expected worker already belongs to another provider ID' >&2
+          exit 1
         fi
       register: r_pid
       changed_when: "'exists' not in r_pid.stdout"
@@ -405,13 +559,23 @@
       register: r_apps_dns
       changed_when: "'exists' not in r_apps_dns.stdout"
 
-    - name: Remove the temporary resolver on the worker
-      ansible.builtin.shell: >-
-        {{ guest_ssh }} 'sudo rm -f /etc/NetworkManager/conf.d/90-dnsmasq.conf
-        /etc/NetworkManager/dnsmasq.d/hosted.conf; sudo systemctl reload NetworkManager'
+    - name: Restore the worker's persistent lab DNS settings when needed
+      ansible.builtin.shell: |
+        {{ guest_ssh }} sudo bash -s <<'EOF'
+        set -e
+        config=/etc/NetworkManager/conf.d/90-dnsmasq.conf
+        rules=/etc/NetworkManager/dnsmasq.d/hosted.conf
+        if [ ! -e "$config" ] && [ ! -e "$rules" ] && grep -q '^nameserver 192.168.122.1$' /etc/resolv.conf; then
+          echo unchanged
+          exit 0
+        fi
+        rm -f "$config" "$rules"
+        systemctl reload NetworkManager
+        EOF
       environment:
         GUEST_IP: "{{ guest_ip }}"
-      changed_when: false
+      register: r_guest_resolver
+      changed_when: "'unchanged' not in r_guest_resolver.stdout"
 
     - name: Wait for the order to be Ready
       ansible.builtin.shell: oc get clusterorder {{ order_name }} -n osac -o jsonpath='{.status.phase}'
@@ -464,6 +628,7 @@
 
     - name: Publish the API and console through the hub router
       ansible.builtin.shell: |
+        set -euo pipefail
         oc create namespace osac-hosted-access --dry-run=client -o yaml | oc apply -f -
         oc apply -n osac-hosted-access -f - <<EOF
         apiVersion: v1
@@ -528,11 +693,14 @@
           port: {targetPort: https}
           tls: {termination: passthrough}
         EOF
-      changed_when: false
+      register: r_caas_access_resources
+      changed_when: r_caas_access_resources.stdout is search('(?m) (created|configured)$')
+      args:
+        executable: /bin/bash
 
     - name: Copy the hub wildcard certificate to the HostedCluster namespace and the hosted cluster
       ansible.builtin.shell: |
-        set -o pipefail
+        set -euo pipefail
         oc get secret {{ hub_cert }} -n openshift-ingress -o json \
           | jq --arg ns {{ hcp_ns }} '{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/tls",
                  metadata: {name: "console-custom-tls", namespace: $ns},
@@ -545,21 +713,56 @@
           | {{ guest_oc }} apply -f -
       args:
         executable: /bin/bash
-      changed_when: false
+      register: r_caas_access_certificates
+      changed_when: r_caas_access_certificates.stdout is search('(?m) (created|configured)$')
 
-    - name: Set the console hostname and certificate on the HostedCluster
-      ansible.builtin.shell: >-
-        oc patch hostedcluster {{ order_name }} -n {{ hcp_ns }} --type merge -p
-        '{"spec":{"configuration":{"ingress":{"componentRoutes":[{"name":"console","namespace":"openshift-console","hostname":"{{ console_host }}","servingCertKeyPairSecret":{"name":"console-custom-tls"}}]}}}}'
+    - name: Set the console hostname and serving certificate when needed
+      ansible.builtin.shell: |
+        set -euo pipefail
+        target=$(oc get hostedcluster {{ order_name }} -n {{ hcp_ns }} -o json)
+        patch=$(jq -c --arg host {{ console_host | quote }} '
+          .metadata.resourceVersion as $version |
+          (.spec.configuration.ingress.componentRoutes // []) as $routes |
+          if any($routes[]; .name == "console" and .namespace == "openshift-console" and
+                 .hostname == $host and .servingCertKeyPairSecret.name == "console-custom-tls")
+          then empty
+          else {metadata: {resourceVersion: $version},
+                spec: {configuration: {ingress: {componentRoutes:
+                  ([$routes[] | select(.name != "console" or .namespace != "openshift-console")] +
+                   [{name: "console", namespace: "openshift-console", hostname: $host,
+                     servingCertKeyPairSecret: {name: "console-custom-tls"}}])}}}}
+          end
+        ' <<< "$target")
+        if [ -n "$patch" ]; then
+          oc patch hostedcluster {{ order_name }} -n {{ hcp_ns }} --type merge -p "$patch"
+        fi
+      args:
+        executable: /bin/bash
       register: r_console_patch
-      changed_when: "'no change' not in r_console_patch.stdout"
+      changed_when: r_console_patch.stdout | length > 0
 
-    - name: Give the OAuth server the trusted certificate
-      ansible.builtin.shell: >-
-        oc patch hostedcluster {{ order_name }} -n {{ hcp_ns }} --type merge -p
-        '{"spec":{"configuration":{"apiServer":{"servingCerts":{"namedCertificates":[{"names":["{{ oauth_host }}"],"servingCertificate":{"name":"console-custom-tls"}}]}}}}}'
+    - name: Configure the OAuth serving certificate when needed
+      ansible.builtin.shell: |
+        set -euo pipefail
+        target=$(oc get hostedcluster {{ order_name }} -n {{ hcp_ns }} -o json)
+        patch=$(jq -c --arg host {{ oauth_host | quote }} '
+          .metadata.resourceVersion as $version |
+          (.spec.configuration.apiServer.servingCerts.namedCertificates // []) as $certs |
+          if any($certs[]; (.names | index($host)) and .servingCertificate.name == "console-custom-tls")
+          then empty
+          else {metadata: {resourceVersion: $version},
+                spec: {configuration: {apiServer: {servingCerts: {namedCertificates:
+                  ([$certs[] | .names |= map(select(. != $host)) | select(.names | length > 0)] +
+                   [{names: [$host], servingCertificate: {name: "console-custom-tls"}}])}}}}}
+          end
+        ' <<< "$target")
+        if [ -n "$patch" ]; then
+          oc patch hostedcluster {{ order_name }} -n {{ hcp_ns }} --type merge -p "$patch"
+        fi
+      args:
+        executable: /bin/bash
       register: r_oauth_patch
-      changed_when: "'no change' not in r_oauth_patch.stdout"
+      changed_when: r_oauth_patch.stdout | length > 0
 
     - name: Wait for the OAuth route to serve the trusted certificate
       ansible.builtin.uri:
@@ -585,21 +788,40 @@
       retries: 40
       delay: 15
 
-    - name: Check the console over trusted TLS
-      ansible.builtin.uri:
-        url: "https://{{ console_host }}/"
-        validate_certs: true
-      register: r_console_http
-      failed_when: false
+    - name: Verify the published API and console
+      ansible.builtin.import_tasks: public-access.yml
+      vars:
+        caas_api_host: "{{ api_host }}"
+        caas_console_host: "{{ console_host }}"
+        caas_has_admin_kubeconfig: true
+        caas_wait_for_public_access: true
 
-    - name: Final order status
-      ansible.builtin.shell: oc get clusterorder {{ order_name }} -n osac -o jsonpath='{.status.phase}'
+    - name: Read the final order phase
+      ansible.builtin.command: oc get clusterorder {{ order_name }} -n {{ osac_namespace }} -o jsonpath='{.status.phase}'
       register: r_final
       changed_when: false
+      until: r_final.stdout == 'Ready'
+      retries: 12
+      delay: 10
 
-    # =========================================================================
-    # Final status report
-    # =========================================================================
+    - name: Verify Alice sees the hosted cluster as ready
+      ansible.builtin.command: >-
+        osac --config {{ config_alice | quote }} get cluster {{ cluster_name | quote }} -o json
+      register: r_caas_ready
+      changed_when: false
+      until: >-
+        r_caas_ready.rc == 0 and
+        (r_caas_ready.stdout | from_json).get('status', {}).get('state', '') in ['READY', 'CLUSTER_STATE_READY']
+      retries: 12
+      delay: 10
+
+    - name: Require the documented hosted-cluster result
+      ansible.builtin.assert:
+        that:
+          - r_final.stdout == 'Ready'
+          - r_public_api.rc | default(1) == 0
+          - r_public_console.status | default(0) == 200
+        fail_msg: "Expected a Ready order and reachable public API and console. API: {{ r_public_api.stderr | default('not checked') }}. Console: {{ r_public_console.msg | default('not checked') }}."
 
     - name: Report solve status
       ansible.builtin.debug:
@@ -609,7 +831,7 @@
           Agent Done:                  {{ 'ok' if r_agent_stage.stdout == 'Done' else 'NOT ok' }}
           ClusterOrder Ready:          {{ 'ok' if r_final.stdout == 'Ready' else 'NOT ok (' ~ r_final.stdout ~ ')' }}
           Console operator Available:  {{ 'ok' if r_console_co.stdout == 'True' else 'NOT ok' }}
-          Console (trusted TLS):       {{ 'ok' if r_console_http.status | default(0) == 200 else 'NOT ok (' ~ (r_console_http.msg | default('')) ~ ')' }}
+          Console (trusted TLS):       {{ 'ok' if r_public_console.status | default(0) == 200 else 'NOT ok (' ~ (r_public_console.msg | default('')) ~ ')' }}
           API:      https://{{ api_host }}
           Console:  https://{{ console_host }}
           OAuth:    https://{{ oauth_host }}

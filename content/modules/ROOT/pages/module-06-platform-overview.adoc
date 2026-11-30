@@ -47,14 +47,16 @@ oc cluster-info
 oc get pods -n osac
 ----
 +
-Pods should show `Running` or `Completed`. Investigate any pods that stay in `Pending`, `CrashLoopBackOff`, or `Error`.
+Running pods should show all containers ready in the `READY` column. Completed jobs can show `Completed`. Investigate pods that stay in `Pending`, `CrashLoopBackOff`, or `Error`.
 
-. Verify that the ClusterServiceVersions (CSVs) show `Succeeded`:
+. Verify that the platform deployments are available:
 +
 [source,role=execute,subs="attributes+"]
 ----
-oc get csv -n osac
+oc get deployments -n osac
 ----
++
+Confirm that the `AVAILABLE` count matches the desired replica count shown after the slash in `READY`.
 
 . List services in the namespace:
 +
@@ -81,7 +83,7 @@ Repeat the pod check before moving on:
 oc get pods -n osac
 ----
 
-Confirm that the pods show `Running` or `Completed`.
+Confirm that running pods are ready and completed jobs show `Completed`.
 
 == Exercise 2: Explore the Red Hat cloud extensions web UI
 

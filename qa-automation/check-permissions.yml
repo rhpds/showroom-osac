@@ -1,0 +1,148 @@
+---
+# Run after the Module 1 and 2 validators have authenticated Alice and Bob.
+- name: Exercise tenant and platform permission boundaries
+  hosts: bastion
+  gather_facts: false
+  vars_files:
+    - ../runtime-automation/vars.yml
+  environment:
+    NO_COLOR: '1'
+  tasks:
+    - name: Allocate unique names for permission-check fixtures
+      ansible.builtin.command: python3 -c "import uuid; print(uuid.uuid4().hex[:12])"
+      register: permission_run
+      changed_when: false
+
+    - name: Set fixture names
+      ansible.builtin.set_fact:
+        restricted_project: "qa-restricted-{{ permission_run.stdout }}"
+        denied_project: "qa-denied-project-{{ permission_run.stdout }}"
+        denied_membership: "qa-denied-member-{{ permission_run.stdout }}"
+        denied_catalog: "qa-denied-catalog-{{ permission_run.stdout }}"
+        denied_type: "qa-denied-type-{{ permission_run.stdout }}"
+
+    - name: Exercise the denied operations and clean up their fixtures
+      block:
+        - name: Allocate a private directory for fixture definitions
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: osac-permissions
+          register: permission_tmp
+
+        - name: Write temporary resource definitions
+          ansible.builtin.copy:
+            dest: "{{ permission_tmp.path }}/{{ item.name }}.json"
+            content: "{{ item.body | to_nice_json }}"
+            mode: '0600'
+          loop:
+            - name: "{{ restricted_project }}"
+              body:
+                '@type': type.googleapis.com/osac.public.v1.Project
+                metadata: {name: "{{ restricted_project }}", tenant: "{{ tenant_name }}", version: 2}
+                spec: {title: QA restricted project}
+            - name: "{{ denied_project }}"
+              body:
+                '@type': type.googleapis.com/osac.public.v1.Project
+                metadata: {name: "{{ denied_project }}", tenant: "{{ tenant_name }}", version: 2}
+                spec: {title: QA project Bob must be denied}
+            - name: "{{ denied_membership }}"
+              body:
+                '@type': type.googleapis.com/osac.public.v1.ProjectMembership
+                metadata: {name: "{{ denied_membership }}", tenant: "{{ tenant_name }}", project: "{{ restricted_project }}"}
+                spec:
+                  role: PROJECT_MEMBERSHIP_ROLE_VIEWER
+                  users: [{name: "{{ tenant_user }}"}]
+            - name: "{{ denied_catalog }}"
+              body:
+                '@type': type.googleapis.com/osac.public.v1.ComputeInstanceCatalogItem
+                metadata: {name: "{{ denied_catalog }}"}
+                title: QA catalog item Bob must be denied
+                template: {id: osac.templates.ocp_virt_vm}
+                published: true
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Create a restricted project as Alice
+          ansible.builtin.command:
+            argv: [osac, --config, "{{ config_alice }}", create, -f, "{{ permission_tmp.path }}/{{ restricted_project }}.json"]
+          register: r_restricted_create
+
+        - name: Confirm Alice can see both projects and Bob sees only his assigned project
+          ansible.builtin.command:
+            argv: [osac, --config, "{{ item.config }}", get, projects]
+          loop:
+            - {config: "{{ config_alice }}", can_see_restricted: true}
+            - {config: "{{ config_bob }}", can_see_restricted: false}
+          register: r_projects
+          changed_when: false
+          until:
+            - r_projects.rc == 0
+            - project_name in r_projects.stdout
+            - (restricted_project in r_projects.stdout) == item.can_see_restricted
+          retries: 10
+          delay: 3
+
+        - name: Run Bob's documented permission checks
+          ansible.builtin.command:
+            argv: "{{ ['osac', '--config', config_bob] + item.args }}"
+          loop:
+            - label: Read the restricted project
+              args: [get, project, "{{ restricted_project }}"]
+            - label: Create a project
+              args: [create, -f, "{{ permission_tmp.path }}/{{ denied_project }}.json"]
+              cleanup: {config: "{{ config_alice }}", args: [project, "{{ denied_project }}"]}
+            - label: Add Bob to the restricted project
+              args: [create, -f, "{{ permission_tmp.path }}/{{ denied_membership }}.json"]
+              cleanup: {config: "{{ config_alice }}", args: [projectmembership, "{{ denied_membership }}", --project, "{{ restricted_project }}"]}
+            - label: Publish a VM catalog item
+              args: [create, -f, "{{ permission_tmp.path }}/{{ denied_catalog }}.json"]
+              cleanup: {config: "{{ config_admin }}", args: [computeinstancecatalogitem, "{{ denied_catalog }}"]}
+            - label: Create an instance type
+              args: [create, instancetype, --name, "{{ denied_type }}", --vcpus, '64', --memory-gib, '256']
+              cleanup: {config: "{{ config_admin }}", args: [instancetype, "{{ denied_type }}"]}
+          loop_control:
+            label: "{{ item.label }}"
+          register: r_denials
+          changed_when: r_denials.rc == 0 and item.args[0] == 'create'
+          failed_when: false
+
+        - name: Require an explicit permission denial for each operation
+          ansible.builtin.assert:
+            that:
+              - item.rc != 0
+              - "'PermissionDenied' in (item.stderr + item.stdout)"
+          loop: "{{ r_denials.results }}"
+          loop_control:
+            label: "{{ item.item.label }}"
+      always:
+        - name: Remove any resources Bob was unexpectedly allowed to create
+          ansible.builtin.command:
+            argv: "{{ ['osac', '--config', item.item.cleanup.config, 'delete'] + item.item.cleanup.args }}"
+          loop: "{{ r_denials.results | default([]) }}"
+          loop_control:
+            label: "{{ item.item.label }}"
+          when:
+            - item.item.cleanup is defined
+            - item.rc == 0
+          register: r_unexpected_cleanup
+          failed_when: false
+
+        - name: Remove the restricted project
+          ansible.builtin.command:
+            argv: [osac, --config, "{{ config_alice }}", delete, project, "{{ restricted_project }}"]
+          when: r_restricted_create.rc | default(1) == 0
+          register: r_restricted_cleanup
+          failed_when: false
+
+        - name: Remove the local fixture definitions
+          ansible.builtin.file:
+            path: "{{ permission_tmp.path }}"
+            state: absent
+          when: permission_tmp.path is defined
+
+        - name: Report cleanup errors
+          ansible.builtin.assert:
+            that:
+              - r_unexpected_cleanup.results | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | list | length == 0
+              - r_restricted_cleanup.rc | default(0) == 0
+            fail_msg: "Permission-check fixture cleanup failed. Inspect resources ending in {{ permission_run.stdout }}."

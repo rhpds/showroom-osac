@@ -1,0 +1,41 @@
+---
+- name: Read the tenant's role bindings
+  ansible.builtin.command: >-
+    osac --config {{ config_admin | quote }} get rolebinding --tenant {{ tenant_name | quote }} -o json
+  register: r_rolebindings
+  changed_when: false
+  failed_when: false
+
+- name: Resolve the role and user IDs for bindings stored by reference
+  ansible.builtin.command: >-
+    osac --config {{ config_admin | quote }} get {{ item.kind }} {{ item.name | quote }} -o json
+  loop:
+    - {kind: role, name: tenant-admin}
+    - {kind: user, name: "{{ tenant_admin }}"}
+  register: r_binding_refs
+  changed_when: false
+  failed_when: false
+
+- name: Identify the workshop role bindings that grant Alice tenant administration
+  vars:
+    result: "{{ (r_rolebindings.stdout | from_json) if r_rolebindings.rc == 0 else [] }}"
+    bindings: "{{ [result] if result is mapping else result }}"
+    role_result: "{{ (r_binding_refs.results[0].stdout | from_json) if r_binding_refs.results[0].rc == 0 else {} }}"
+    user_result: "{{ (r_binding_refs.results[1].stdout | from_json) if r_binding_refs.results[1].rc == 0 else {} }}"
+    role_id: "{{ (role_result if role_result is mapping else role_result | first | default({})).get('id', '') }}"
+    user_id: "{{ (user_result if user_result is mapping else user_result | first | default({})).get('id', '') }}"
+  ansible.builtin.set_fact:
+    alice_admin_bindings: >-
+      {%- set matches = namespace(items=[]) -%}
+      {%- for binding in bindings -%}
+        {%- set spec = binding.get('spec', {}) -%}
+        {%- set role = spec.get('role', {}) -%}
+        {%- set users = spec.get('users', []) -%}
+        {%- if binding.get('metadata', {}).get('name', '') in [tenant_admin_binding, 'tenant-admin-binding'] and
+               (role.get('name', '') == 'tenant-admin' or (role_id and role.get('id', '') == role_id)) and
+               (tenant_admin in users | map(attribute='name', default='') | list or
+                (user_id and user_id in users | map(attribute='id', default='') | list)) -%}
+          {%- set matches.items = matches.items + [binding] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ matches.items }}

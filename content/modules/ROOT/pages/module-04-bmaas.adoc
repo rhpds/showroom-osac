@@ -736,7 +736,7 @@ PRETTY_NAME="Red Hat Enterprise Linux CoreOS 9.8.20260428-0 (Plow)"
 
 == Solve the module
 
-Click *Solve* to register BMaaS capacity, publish the catalog item, and order Alice's server. The playbook checks the power cycle and SSH access, then leaves the server running. It uses a host only if it's available for this workload. Inspection and provisioning can take 10–30 minutes.
+Click *Solve* to register BMaaS capacity, publish the catalog item, and order Alice's server. For a new server, the playbook checks the power cycle and SSH access, then leaves the server running. On a rerun, it checks an already-running server without cycling its power. If your instance is halted, Solve restores it to running. Solve uses a host only if it is available for this workload. Inspection and provisioning can take 10–30 minutes.
 
 During inspection, provisioning, power changes, or SSH checks, Ansible may print `FAILED - RETRYING` while it waits for a readiness check to pass. A successful run ends with `failed=0` in the play recap and `Completed successfully`. The final task ensures that the instance is running even if a power check fails.
 

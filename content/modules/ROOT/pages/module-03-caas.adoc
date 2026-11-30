@@ -113,10 +113,11 @@ DNS=dns.noop.dns
 HOSTED=hosted.cluster-9872p.dyn.redhatworkshops.io
 ----
 
-. Verify the fabric manager for the `k8s-only` NetworkClass. The bare-metal worker controller uses it to create the `BareMetalInstance` and claim a host:
+. Verify the network class used by the tenant's default virtual network. The bare-metal worker controller uses it to create the `BareMetalInstance` and claim a host:
 +
 [source,role=execute]
 ----
+osac --config $HOME/alice get virtualnetwork default -o json | jq -r '.spec.network_class'
 osac --config $HOME/admin get networkclass
 ----
 +
@@ -126,7 +127,7 @@ PROJECT  DELETING  ID                                    NAME    TITLE          
 -        -         01a1acda-6cbd-7591-b990-2244f1e6aea3  netris  OSAC NetworkClass  netris          cudn_evpn
 ----
 +
-Look for `netris` in `FABRIC-MANAGER` and `cudn_evpn` in `K8S-MANAGER`. Ask your instructor to check lab provisioning if either field is empty.
+Match the network class from the first command to the `ID` or `NAME` column in the second. That row should show `netris` in `FABRIC-MANAGER` and `cudn_evpn` in `K8S-MANAGER`. Ask your instructor to check lab provisioning if either field is empty.
 
 == Exercise 3: Register a bare-metal worker host
 
@@ -1454,7 +1455,7 @@ Review what you completed in this module:
 * [x] Validated the Sushy Redfish emulator on the BMF host
 * [x] Verified that Metal3 watches for `BareMetalHost` resources in all namespaces
 * [x] Verified the fulfillment service uses the `noop` DNS driver for RHDP environments
-* [x] Verified that the `k8s-only` NetworkClass has a fabric manager
+* [x] Verified that the tenant's network class has a fabric manager
 * [x] Created a libvirt worker VM with UEFI and Secure Boot disabled
 * [x] Applied a `BareMetalHost` and BMC secret pointing at the Sushy Redfish endpoint
 * [x] Verified that Metal3 and Ironic inspected the host and marked it `available`

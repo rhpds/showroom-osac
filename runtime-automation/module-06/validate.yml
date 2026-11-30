@@ -14,7 +14,7 @@
   tasks:
 
     # -------------------------------------------------------
-    # Check 1 — All pods in osac namespace are Running or Succeeded
+    # Check 1 — All pods in osac namespace are Ready or Succeeded
     # -------------------------------------------------------
     - name: Get all pods in osac namespace
       ansible.builtin.command: oc get Pod -n osac -o json
@@ -27,7 +27,7 @@
     # -------------------------------------------------------
     - name: Get platform deployments in osac namespace
       ansible.builtin.command: oc get deployments -n osac -o json
-      register: r_csvs_command
+      register: r_deployments_command
       changed_when: false
       failed_when: false
 
@@ -122,7 +122,7 @@
     - name: Normalize cluster query results
       ansible.builtin.set_fact:
         r_osac_pods: "{{ {'resources': (r_osac_pods_command.stdout | from_json).get('items', []) if r_osac_pods_command.rc == 0 else []} }}"
-        r_csvs: "{{ {'resources': (r_csvs_command.stdout | from_json).get('items', []) if r_csvs_command.rc == 0 else []} }}"
+        r_deployments: "{{ {'resources': (r_deployments_command.stdout | from_json).get('items', []) if r_deployments_command.rc == 0 else []} }}"
         r_routes: "{{ {'resources': (r_routes_command.stdout | from_json).get('items', []) if r_routes_command.rc == 0 else []} }}"
         r_keycloak_pods: "{{ {'resources': (r_keycloak_pods_command.stdout | from_json).get('items', []) if r_keycloak_pods_command.rc == 0 else []} }}"
         r_keycloak_deploy: "{{ {'resources': [(r_keycloak_deploy_command.stdout | from_json)] if r_keycloak_deploy_command.rc == 0 else []} }}"
@@ -132,29 +132,63 @@
         r_kafka_topics: "{{ {'resources': (r_kafka_topics_command.stdout | from_json).get('items', []) if r_kafka_topics_command.rc == 0 else []} }}"
         r_kafka_users: "{{ {'resources': (r_kafka_users_command.stdout | from_json).get('items', []) if r_kafka_users_command.rc == 0 else []} }}"
 
+    - name: Find unhealthy platform, Keycloak, and Kafka pods
+      vars:
+        pods: "{{ item.value }}"
+      ansible.builtin.set_fact:
+        unhealthy_pods: >-
+          {%- set result = namespace(names=[]) -%}
+          {%- for pod in pods if pod.status.phase | default('') != 'Succeeded' -%}
+            {%- set status = pod.status -%}
+            {%- set ready = status.conditions | default([]) |
+              selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list -%}
+            {%- set waiting_errors = (status.containerStatuses | default([]) + status.initContainerStatuses | default([])) |
+              selectattr('state.waiting', 'defined') | map(attribute='state.waiting.reason', default='') |
+              intersect(['CrashLoopBackOff', 'Error', 'ImagePullBackOff', 'ErrImagePull',
+                         'CreateContainerError', 'CreateContainerConfigError']) -%}
+            {%- if status.phase | default('') != 'Running' or ready | length == 0 or waiting_errors | length > 0 -%}
+              {%- set result.names = result.names + [pod.metadata.name] -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ unhealthy_pods | default({}) | combine({item.key: result.names}) }}
+      loop:
+        - {key: platform, value: "{{ r_osac_pods.resources }}"}
+        - {key: keycloak, value: "{{ r_keycloak_pods.resources }}"}
+        - {key: kafka, value: "{{ r_kafka_pods.resources }}"}
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: Identify deployments below their desired replica count
+      ansible.builtin.set_fact:
+        unavailable_deployments: >-
+          {%- set result = namespace(names=[]) -%}
+          {%- for deployment in r_deployments.resources -%}
+            {%- if deployment.status.availableReplicas | default(0) | int != deployment.spec.replicas | default(1) | int -%}
+              {%- set result.names = result.names + [deployment.metadata.name] -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ result.names }}
+
     - name: Build task results
       ansible.builtin.set_fact:
         _task1_ok: >-
-          {{ r_osac_pods.resources | default([]) | length > 0 and
-             r_osac_pods.resources |
-               rejectattr('status.phase', 'equalto', 'Running') |
-               rejectattr('status.phase', 'equalto', 'Succeeded') |
-               list | length == 0 }}
+          {{ r_osac_pods.resources | length > 0 and unhealthy_pods.platform | length == 0 }}
+
         _task2_ok: >-
-          {{ r_csvs.resources | length > 0 and
-             r_csvs.resources | selectattr('status.conditions', 'defined') |
+          {{ r_deployments.resources | length > 0 and unavailable_deployments | length == 0 and
+             r_deployments.resources | selectattr('status.conditions', 'defined') |
              map(attribute='status.conditions') | flatten |
              selectattr('type', 'equalto', 'Available') |
-             selectattr('status', 'equalto', 'True') | list | length == r_csvs.resources | length }}
+             selectattr('status', 'equalto', 'True') | list | length == r_deployments.resources | length }}
         _task3_ok: >-
           {{ r_routes.resources | default([]) |
              map(attribute='metadata.name') |
              select('match', 'osac-ui') |
              list | length > 0 }}
         _task4_ok: >-
-          {{ r_keycloak_pods.resources | default([]) |
-             selectattr('status.phase', 'equalto', 'Running') |
-             list | length > 0 }}
+          {{ r_keycloak_pods.resources | length > 0 and unhealthy_pods.keycloak | length == 0 and
+             r_keycloak_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length > 0 }}
+
         _task5_ok: >-
           {{ r_keycloak_deploy.resources | default([]) | length > 0 and
              (r_keycloak_deploy.resources[0].status.readyReplicas | default(0)) | int >= 1 }}
@@ -177,9 +211,9 @@
                selectattr('status', 'equalto', 'True') |
                list | length > 0 }}
         _task9_ok: >-
-          {{ r_kafka_pods.resources | default([]) |
-             selectattr('status.phase', 'equalto', 'Running') |
-             list | length > 0 }}
+          {{ r_kafka_pods.resources | length > 0 and unhealthy_pods.kafka | length == 0 and
+             r_kafka_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length > 0 }}
+
         _task10_ok: >-
           {{ r_kafka_topics.resources | default([]) |
              map(attribute='metadata.name') |
@@ -198,26 +232,26 @@
           {{ _task1_ok and _task2_ok and _task3_ok and _task4_ok and _task5_ok and
              _task6_ok and _task7_ok and _task8_ok and _task9_ok and _task10_ok and _task11_ok }}
         pass_msg: |
-          ✅ Task 1: All pods in osac namespace are Running or Succeeded
+          ✅ Task 1: All pods in osac namespace are Ready or Succeeded
           ✅ Task 2: All platform deployments in osac namespace are Available
           ✅ Task 3: Route 'osac-ui' exists in osac namespace
-          ✅ Task 4: Keycloak pods are Running in keycloak namespace
+          ✅ Task 4: Keycloak pods are Ready in keycloak namespace
           ✅ Task 5: Deployment keycloak-service has readyReplicas >= 1
           ✅ Task 6: Keycloak EndpointSlice has a ready endpoint
           ✅ Task 7: Keycloak realm API returns realm=osac with public_key
           ✅ Task 8: Kafka CR is Ready in osac-kafka namespace
-          ✅ Task 9: Kafka broker pod is running in osac-kafka namespace
+          ✅ Task 9: Kafka broker pods are Ready in osac-kafka namespace
           ✅ Task 10: KafkaTopic with 'osac.' or 'osac-' prefix exists in osac-kafka namespace
           ✅ Task 11: KafkaUser exists in osac-kafka namespace
         error_msg: |
           {{ '✅' if _task1_ok else '❌' }} Task 1: osac namespace pods — \
-          {{ 'all Running or Succeeded' if _task1_ok else 'FAILED — pods not healthy; run: oc get pods -n osac' }}
+          {{ 'all Ready or Succeeded' if _task1_ok else 'FAILED — pods not healthy; run: oc get pods -n osac' }}
           {{ '✅' if _task2_ok else '❌' }} Task 2: Platform deployments — \
           {{ 'all Available' if _task2_ok else 'FAILED — operators not ready; run: oc get deploy -n osac' }}
           {{ '✅' if _task3_ok else '❌' }} Task 3: osac-ui route — \
           {{ 'exists' if _task3_ok else 'FAILED — route not found; run: oc get routes -n osac' }}
           {{ '✅' if _task4_ok else '❌' }} Task 4: Keycloak pods — \
-          {{ 'running' if _task4_ok else 'FAILED — no running pods; run: oc get pods -n keycloak' }}
+          {{ 'running' if _task4_ok else 'FAILED — pods missing or unready; run: oc get pods -n keycloak' }}
           {{ '✅' if _task5_ok else '❌' }} Task 5: keycloak-service deployment — \
           {{ 'ready' if _task5_ok else 'FAILED — deployment not ready; run: oc get deploy keycloak-service -n keycloak' }}
           {{ '✅' if _task6_ok else '❌' }} Task 6: Keycloak EndpointSlices — \
@@ -227,7 +261,7 @@
           {{ '✅' if _task8_ok else '❌' }} Task 8: Kafka CR Ready — \
           {{ 'Ready' if _task8_ok else 'FAILED — Kafka not ready; run: oc get kafka -n osac-kafka' }}
           {{ '✅' if _task9_ok else '❌' }} Task 9: Kafka broker pod — \
-          {{ 'running' if _task9_ok else 'FAILED — no broker pods; run: oc get pods -n osac-kafka -l strimzi.io/kind=Kafka' }}
+          {{ 'running' if _task9_ok else 'FAILED — broker pods missing or unready; run: oc get pods -n osac-kafka -l strimzi.io/kind=Kafka' }}
           {{ '✅' if _task10_ok else '❌' }} Task 10: KafkaTopic with osac. or osac- prefix — \
           {{ 'exists' if _task10_ok else 'FAILED — no topics found; run: oc get kafkatopics -n osac-kafka' }}
           {{ '✅' if _task11_ok else '❌' }} Task 11: KafkaUser — \

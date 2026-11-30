@@ -26,26 +26,66 @@
       when: metering_base is defined
       ansible.builtin.uri:
         url: "{{ metering_base }}/healthz"
-        validate_certs: false
-        status_code: [200, -1]
+        validate_certs: true
       register: r_health
       failed_when: false
 
     - name: Read the event count
-      when: metering_base is defined
+      when: r_health.status | default(0) == 200
       ansible.builtin.uri:
         url: "{{ metering_base }}/events/count"
-        validate_certs: false
+        validate_certs: true
         return_content: true
       register: r_count
       failed_when: false
+      until:
+        - r_count.status | default(0) == 200
+        - (r_count.json.count | default(0) | int) > 0
+      retries: 12
+      delay: 10
+      ignore_errors: true
+
+    - name: Verify metering events for the VM provisioned by QA
+      when: metering_validate_workload | default(false) | bool
+      block:
+        - name: Read Alice's VM ID
+          ansible.builtin.command: >-
+            osac --config {{ config_alice }} get computeinstance {{ vm_instance_name }} -o json
+          register: r_metered_vm
+          changed_when: false
+
+        - name: Require a workload ID for the filter
+          ansible.builtin.assert:
+            that: (r_metered_vm.stdout | from_json).get('id', '') | length > 0
+
+        - name: Read events filtered by the VM ID
+          when: r_health.status | default(0) == 200
+          vars:
+            resource_id: "{{ (r_metered_vm.stdout | from_json).id }}"
+          ansible.builtin.uri:
+            url: "{{ metering_base }}/events?resource_id={{ resource_id | urlencode }}&limit=10"
+            validate_certs: true
+            return_content: true
+          register: r_event_sample
+          failed_when: false
+          until:
+            - r_event_sample.status | default(0) == 200
+            - r_event_sample.json | default([]) | length > 0
+            - >-
+              (r_event_sample.json | selectattr('data', 'defined') |
+               selectattr('data.resource_id', 'defined') |
+               selectattr('data.resource_id', 'equalto', resource_id) | list | length)
+              == (r_event_sample.json | length)
+          retries: 12
+          delay: 10
 
     - name: Build validation results
       ansible.builtin.set_fact:
         module05_checks:
           Echo adapter route exists: "{{ r_route.rc == 0 }}"
           Echo adapter health endpoint returns 200: "{{ r_health.status | default(0) == 200 }}"
-          Echo adapter holds metering events: "{{ (r_count.json.count | default(0) | int) > 0 }}"
+        Echo adapter holds metering events: >-
+          {{ r_count.status | default(0) == 200 and (r_count.json.count | default(0) | int) > 0 }}
 
     - name: Show validation results
       ansible.builtin.debug:

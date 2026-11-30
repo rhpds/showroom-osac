@@ -1,0 +1,39 @@
+---
+- name: Check the lab Sushy Redfish endpoint
+  ansible.builtin.uri:
+    url: "http://{{ bmf }}:8000/redfish/v1/Systems"
+    timeout: 10
+    status_code: 200
+  register: r_caas_sushy
+  failed_when: false
+
+- name: Check the Metal3 inventory type and namespace
+  no_log: true
+  ansible.builtin.shell: |
+    set -euo pipefail
+    inventory=$(oc get secret osac-inventory-config -n {{ osac_namespace | quote }} -o json |
+      jq -er '.data["inventory.yaml"]' | base64 -d)
+    grep -Eq '^[[:space:]]*type:[[:space:]]*"?metal3"?[[:space:]]*$' <<< "$inventory"
+    grep -Eq {{ ('^[[:space:]]*namespace:[[:space:]]*"?'
+                   ~ (osac_namespace | regex_escape) ~ '"?[[:space:]]*$') | quote }} <<< "$inventory"
+  args:
+    executable: /bin/bash
+  register: r_caas_inventory
+  changed_when: false
+  failed_when: false
+
+- name: Check that the lab network class has the fabric and Kubernetes managers
+  ansible.builtin.shell: |
+    set -euo pipefail
+    vnet=$(osac --config {{ config_alice | quote }} get virtualnetwork default -o json)
+    network_class=$(jq -er '.spec.network_class | if type == "object" then .id // .name else . end' <<< "$vnet")
+    osac --config {{ config_admin | quote }} get networkclass |
+      awk -v expected="$network_class" '
+        ($3 == expected || $4 == expected) && $(NF-1) == "netris" && $NF == "cudn_evpn" { found=1 }
+        END { exit !found }
+      '
+  args:
+    executable: /bin/bash
+  register: r_caas_network_class
+  changed_when: false
+  failed_when: false

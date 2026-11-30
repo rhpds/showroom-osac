@@ -1,0 +1,45 @@
+---
+# Reading the matching VM and its volumes ties readiness to the API order.
+- name: Check the VM, tenant address, and matching boot DataVolumes
+  ansible.builtin.shell: |
+    set -euo pipefail
+    config={{ config_alice | quote }}
+    instance=$(osac --config "$config" get computeinstance {{ vm_instance_name | quote }} -o json)
+    read -r instance_id ip_address < <(jq -er '
+      select(type == "object" and .status.state == "COMPUTE_INSTANCE_STATE_RUNNING")
+      | [.id, .status.internal_ip_address] | @tsv
+    ' <<< "$instance") || { echo 'The compute instance is not running' >&2; exit 1; }
+    subnet=$(osac --config "$config" get subnet default-ipv4 -o json)
+    cidr=$(jq -er '.spec.ipv4_cidr // .spec.ipv4Cidr' <<< "$subnet")
+    python3 - "$ip_address" "$cidr" <<'PYTHON'
+    import ipaddress
+    import sys
+
+    ip, cidr = sys.argv[1:]
+    try:
+        if ipaddress.ip_address(ip) in ipaddress.ip_network(cidr, strict=False):
+            sys.exit(0)
+    except ValueError:
+        pass
+    sys.exit(f"Expected a tenant address in {cidr}, got {ip or '<empty>'}")
+    PYTHON
+    vms=$(oc get vm -n {{ tenant_name | quote }} -l "osac.openshift.io/compute-instance-id=$instance_id" -o json)
+    vm_name=$(jq -er '.items | select(length == 1) | .[0] | select(.status.printableStatus == "Running") | .metadata.name' <<< "$vms") ||
+      { echo 'Expected one matching running VirtualMachine' >&2; exit 1; }
+    test "$(oc get vmi "$vm_name" -n {{ tenant_name | quote }} -o jsonpath='{.status.phase}')" = Running ||
+      { echo 'The matching VirtualMachineInstance is not running' >&2; exit 1; }
+    disks=$(jq -er '[.items[0].spec.template.spec.volumes[] | .dataVolume.name // empty] | select(length > 0) | .[]' <<< "$vms") ||
+      { echo 'No DataVolumes were found on the matching VirtualMachine' >&2; exit 1; }
+    while IFS= read -r disk; do
+      test "$(oc get dv "$disk" -n {{ tenant_name | quote }} -o jsonpath='{.status.phase}')" = Succeeded ||
+        { echo "DataVolume $disk has not finished importing" >&2; exit 1; }
+    done <<< "$disks"
+    echo "$vm_name is running with tenant address $ip_address and imported disks"
+  args:
+    executable: /bin/bash
+  register: r_vm_readiness
+  changed_when: false
+  retries: "{{ 30 if vm_wait_for_ready | default(false) | bool else 1 }}"
+  delay: "{{ 30 if vm_wait_for_ready | default(false) | bool else 0 }}"
+  until: r_vm_readiness.rc == 0
+  ignore_errors: "{{ not (vm_wait_for_ready | default(false) | bool) }}"

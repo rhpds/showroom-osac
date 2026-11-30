@@ -51,6 +51,9 @@
       changed_when: false
       ignore_errors: true
 
+    - name: Verify the actual storage backend, tier, and tenant storage class
+      ansible.builtin.import_tasks: storage.yml
+
     # -------------------------------------------------------
     # Check 2 — Disk image 'fedora' is AVAILABLE
     # -------------------------------------------------------
@@ -117,53 +120,8 @@
       changed_when: false
       ignore_errors: true
 
-    # -------------------------------------------------------
-    # Check 6 — portal-vm compute instance is RUNNING
-    # -------------------------------------------------------
-    - name: Check portal-vm compute instance state
-      ansible.builtin.shell: >-
-        osac --config "$HOME/alice" get computeinstance portal-vm -o json
-      register: r_vm_osac
-      changed_when: false
-      ignore_errors: true
-
-    # -------------------------------------------------------
-    # Check 7 — VirtualMachine resource is Running on the cluster
-    # -------------------------------------------------------
-    - name: Read portal-vm instance ID
-      ansible.builtin.set_fact:
-        compute_instance_id: "{{ (r_vm_osac.stdout | from_json).get('id', 'missing') if r_vm_osac.rc == 0 else 'missing' }}"
-
-    - name: Find portal-vm VirtualMachine
-      ansible.builtin.command: >-
-        oc get vm -n {{ tenant_name }}
-        -l osac.openshift.io/compute-instance-id={{ compute_instance_id }} -o json
-      register: r_vm_k8s
-      changed_when: false
-      failed_when: false
-
-    - name: Read portal-vm VirtualMachine result
-      ansible.builtin.set_fact:
-        portal_vms: "{{ (r_vm_k8s.stdout | from_json).get('items', []) if r_vm_k8s.rc == 0 else [] }}"
-
-    - name: Read portal-vm boot disk names
-      ansible.builtin.set_fact:
-        portal_disks: >-
-          {{ portal_vms | map(attribute='spec.template.spec.volumes', default=[]) | flatten |
-             selectattr('dataVolume', 'defined') | map(attribute='dataVolume.name') | list }}
-
-    - name: Check portal-vm boot DataVolumes
-      ansible.builtin.command: oc get dv {{ item }} -n {{ tenant_name }} -o json
-      loop: "{{ portal_disks }}"
-      register: r_dv
-      changed_when: false
-      failed_when: false
-
-    - name: Read portal-vm boot DataVolume results
-      ansible.builtin.set_fact:
-        portal_disk_phases: >-
-          {{ r_dv.results | default([]) | selectattr('rc', 'equalto', 0) |
-             map(attribute='stdout') | map('from_json') | map(attribute='status.phase', default='') | list }}
+    - name: Read the VM and its disks using the same readiness checks as Solve
+      ansible.builtin.import_tasks: vm-state.yml
 
     # -------------------------------------------------------
     # Pre-flight — Login as Bob for RBAC verification (once)
@@ -210,7 +168,7 @@
         _task1_ok: >-
           {{ r_tenant.rc | default(1) == 0 and
              'Ready' in (r_tenant.stdout | default('')) and
-             'local' in (r_tenant.stdout | default('')) }}
+             'local' in (r_tenant.stdout | default('')) and r_vm_storage.rc == 0 }}
         _task2_ok: >-
           {{ r_diskimage.rc | default(1) == 0 and
              'AVAILABLE' in (r_diskimage.stdout | default('')) }}
@@ -223,16 +181,11 @@
           {{ r_vnet.rc | default(1) == 0 and 'READY' in (r_vnet.stdout | default('')) and
              r_subnet.rc | default(1) == 0 and 'READY' in (r_subnet.stdout | default('')) and
              r_sg.rc | default(1) == 0 and 'READY' in (r_sg.stdout | default('')) }}
-        _task6_ok: >-
-          {{ r_vm_osac.rc | default(1) == 0 and
-             'RUNNING' in (r_vm_osac.stdout | default('')) }}
-        _task7_ok: >-
-          {{ portal_vms | length == 1 and portal_vms[0].status.printableStatus | default('') == 'Running' }}
-        _task8_ok: >-
-          {{ portal_disks | length > 0 and portal_disk_phases | length == portal_disks | length and portal_disk_phases | reject('equalto', 'Succeeded') | list | length == 0 }}
+        _task6_ok: "{{ r_vm_readiness.rc == 0 }}"
+
         _task9_ok: >-
           {{ r_bob_list.rc | default(1) == 0 and
-             'portal-vm' in (r_bob_list.stdout | default('')) }}
+             vm_instance_name in (r_bob_list.stdout | default('')) }}
         _task10_ok: >-
           {{ 'PermissionDenied' in (r_bob_users.stderr | default('')) or
              'PermissionDenied' in (r_bob_users.stdout | default('')) }}
@@ -246,7 +199,7 @@
         check: >-
           {{ _task1_ok and
              _task2_ok and _task3_ok and _task4_ok and _task5_ok and
-             _task6_ok and _task7_ok and _task8_ok and _task9_ok and
+             _task6_ok and _task9_ok and
              _task10_ok }}
         pass_msg: |
           ✅ Task 1: Tenant sai-corp CR is Ready with the platform-provisioned local storage tier
@@ -254,9 +207,7 @@
           ✅ Task 3: Instance type 'small-1-2' is ACTIVE
           ✅ Task 4: Catalog item 'standard-linux-vm' is published
           ✅ Task 5: Virtual network, subnet default-ipv4, and security group default are all READY
-          ✅ Task 6: portal-vm compute instance is RUNNING
-          ✅ Task 7: VirtualMachine resource is Running on the cluster
-          ✅ Task 8: DataVolume for portal-vm has Succeeded
+          ✅ Task 6: VM and VMI running, tenant IP assigned, and matching DataVolumes imported
           ✅ Task 9: Bob can list compute instances and see portal-vm in his project
           ✅ Task 10: Bob cannot list tenant users — PermissionDenied enforced
         error_msg: |
@@ -270,12 +221,7 @@
           {{ 'ok' if _task4_ok else 'FAILED — create and publish: osac --config $HOME/admin create -f ~/yaml/standard-linux-vm.yaml' }}
           {{ '✅' if _task5_ok else '❌' }} Task 5: Networking READY — \
           {{ 'ok' if _task5_ok else 'FAILED — log in as Alice and check: osac --config $HOME/alice get virtualnetwork; osac --config $HOME/alice get subnet default-ipv4; wait for READY' }}
-          {{ '✅' if _task6_ok else '❌' }} Task 6: portal-vm RUNNING — \
-          {{ 'ok' if _task6_ok else 'FAILED — VM still starting; DataVolume import can take 5-10 minutes — click Validate again shortly' }}
-          {{ '✅' if _task7_ok else '❌' }} Task 7: VirtualMachine Running on cluster — \
-          {{ 'ok' if _task7_ok else 'FAILED — check: oc get vm -n sai-corp; the VM starts once its boot disk DataVolume has imported' }}
-          {{ '✅' if _task8_ok else '❌' }} Task 8: DataVolume Succeeded — \
-          {{ 'ok' if _task8_ok else 'FAILED — DataVolume still importing; wait 5-10 minutes and click Validate again; check: oc get dv -n sai-corp' }}
+          {{ '✅' if _task6_ok else '❌' }} Task 6: VM readiness — {{ r_vm_readiness.stdout if _task6_ok else r_vm_readiness.stderr | default('VM readiness check failed', true) }}
           {{ '✅' if _task9_ok else '❌' }} Task 9: Bob can list compute instances — \
           {{ 'ok' if _task9_ok else 'FAILED — ensure Bob has a VIEWER ProjectMembership in sai-corp; check as Alice: osac --config $HOME/alice get projectmembership' }}
           {{ '✅' if _task10_ok else '❌' }} Task 10: Bob cannot list tenant users — \

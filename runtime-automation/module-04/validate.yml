@@ -79,46 +79,18 @@
         bmaas_hubs: "{{ (r_hub.stdout | from_json).get('items', []) if r_hub.rc == 0 else [] }}"
         bmaas_provisioning: "{{ (r_provisioning.stdout | from_json) if r_provisioning.rc == 0 else {} }}"
 
-    - name: Select guest IPv4 address
-      ansible.builtin.set_fact:
-        bmaas_guest_ip: >-
-          {{ bmaas_host.get('status', {}).get('hardware', {}).get('nics', [])
-             | selectattr('mac', 'equalto', bmaas_vm_mac) | selectattr('ip', 'defined')
-             | rejectattr('ip', 'search', ':') | map(attribute='ip') | first | default('') }}
-
     - name: Read the public key used for guest access
       when: bmaas_expected_state == 'running'
       ansible.builtin.slurp:
         src: "{{ bastion_home }}/.ssh/id_ed25519.pub"
       register: r_guest_key
+      failed_when: false
 
     - name: Check guest access through BMF
-      when:
-        - bmaas_expected_state == 'running'
-        - bmaas_guest_ip | length > 0
-        - bmaas_objects.instance.get('id', '') | length > 0
-      ansible.builtin.command:
-        argv:
-          - ssh
-          - -i
-          - "{{ bastion_home }}/.ssh/id_ed25519"
-          - -o
-          - BatchMode=yes
-          - -o
-          - IdentitiesOnly=yes
-          - -o
-          - StrictHostKeyChecking=accept-new
-          - -o
-          - UserKnownHostsFile={{ bastion_home }}/.ssh/bmaas-{{ bmaas_objects.instance.id }}-known-hosts
-          - -o
-          - ConnectTimeout=10
-          - -o
-          - "ProxyCommand=sudo ssh -W %h:%p root@{{ bmf }}"
-          - core@{{ bmaas_guest_ip }}
-          - cat /etc/os-release
-      register: r_ssh
-      changed_when: false
-      failed_when: false
+      when: bmaas_expected_state == 'running'
+      ansible.builtin.import_tasks: ssh.yml
+      vars:
+        bmaas_ssh_instance_id: "{{ bmaas_objects.instance.get('id', '') }}"
 
     - name: Build shared validation results
       ansible.builtin.set_fact:
@@ -148,7 +120,7 @@
       vars:
         instance: "{{ bmaas_objects.instance }}"
         hub: "{{ bmaas_hubs | first | default({}) }}"
-        guest_public_key: "{{ r_guest_key.content | b64decode | trim }}"
+        guest_public_key: "{{ r_guest_key.content | default('') | b64decode | trim }}"
         ignition: "{{ instance.get('spec', {}).get('user_data_source', {}).get('inline', '{}') | from_json }}"
         core_keys: >-
           {{ ignition.get('passwd', {}).get('users', [])

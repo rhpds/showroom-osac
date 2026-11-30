@@ -5,6 +5,7 @@ tenant_name: sai-corp
 tenant_admin: alice
 tenant_user: bob
 project_name: sai-corp-default-project
+tenant_admin_binding: "{{ tenant_name }}-tenant-admin-binding"
 keycloak_url: "{{ osac_keycloak_url | default('https://keycloak-keycloak.' ~ openshift_cluster_ingress_domain) }}"
 fulfillment_api_url: "{{ osac_fulfillment_internal_api_url | default('https://fulfillment-internal-api-osac.' ~ openshift_cluster_ingress_domain) }}"
 bastion_home: "/home/{{ bastion_ssh_user_name }}"
@@ -19,6 +20,7 @@ config_breakglass: "{{ bastion_home }}/breakglass"
 disk_image_name: fedora
 instance_type_name: small-1-2
 catalog_item_name: standard-linux-vm
+vm_instance_name: portal-vm
 # Module 3 provisions a libvirt host through Metal3, not a KubeVirt worker VM.
 bmf: 10.10.10.2
 vm_name: virtual-bmh-1

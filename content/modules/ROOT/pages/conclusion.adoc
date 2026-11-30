@@ -51,7 +51,7 @@ For a closer look at the services behind these workflows, visit xref:module-06-p
 
 If you chose the optional exploration, you examined the services behind the core workflows:
 
-* Checked operator and pod health in the `osac` namespace, including the status of its ClusterServiceVersions (CSVs)
+* Checked platform deployment and pod readiness in the `osac` namespace
 * Navigated the Red Hat cloud extensions web UI and found the Tenants, Catalog, Projects, Infrastructure, and Networking sections
 * Examined the `osac` Keycloak realm that governs tenant identity
 * Checked the Kafka cluster's status and inspected its topics and users
