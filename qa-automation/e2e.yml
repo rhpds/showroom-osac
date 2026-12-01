@@ -17,11 +17,8 @@
 - import_playbook: ../runtime-automation/module-04/solve.yml
 - import_playbook: ../runtime-automation/module-04/validate.yml
 
+- import_playbook: ../runtime-automation/module-05/solve.yml
 - import_playbook: ../runtime-automation/module-05/validate.yml
-  vars:
-    metering_validate_workload: true
 
 - import_playbook: ../runtime-automation/module-06/solve.yml
-  when: run_optional_exploration | default(false) | bool
 - import_playbook: ../runtime-automation/module-06/validate.yml
-  when: run_optional_exploration | default(false) | bool

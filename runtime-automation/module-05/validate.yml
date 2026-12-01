@@ -46,7 +46,6 @@
       ignore_errors: true
 
     - name: Verify metering events for the VM provisioned by QA
-      when: metering_validate_workload | default(false) | bool
       block:
         - name: Read Alice's VM ID
           ansible.builtin.command: >-
