@@ -84,8 +84,8 @@
         module05_checks:
           Echo adapter route exists: "{{ r_route.rc == 0 }}"
           Echo adapter health endpoint returns 200: "{{ r_health.status | default(0) == 200 }}"
-        Echo adapter holds metering events: >-
-          {{ r_count.status | default(0) == 200 and (r_count.json.count | default(0) | int) > 0 }}
+          Echo adapter holds metering events: >-
+            {{ r_count.status | default(0) == 200 and (r_count.json.count | default(0) | int) > 0 }}
 
     - name: Show validation results
       ansible.builtin.debug:
