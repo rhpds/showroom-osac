@@ -107,8 +107,9 @@
           changed_when: r_denials.rc == 0 and item.args[0] == 'create'
           failed_when: false
 
-        # Writes are refused outright. Reads are filtered instead: the platform
-        # returns an empty result rather than disclosing that the object exists.
+        # Writes are refused outright, as is listing users. A project read is
+        # filtered instead: the platform returns an empty result rather than
+        # disclosing that the object exists.
         - name: Require an explicit permission denial for each write operation
           when: not (item.item.filtered | default(false))
           ansible.builtin.assert:
