@@ -1,0 +1,24 @@
+---
+# Keycloak issues admin tokens with a 60 second lifespan, so a single token
+# cannot span the slow osac and retry steps in this play. Import this before
+# each group of admin API calls instead of carrying one token across them.
+- name: Get Keycloak admin token
+  no_log: true
+  ansible.builtin.uri:
+    url: "{{ keycloak_url }}/realms/master/protocol/openid-connect/token"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      grant_type: password
+      client_id: admin-cli
+      username: "{{ osac_keycloak_admin_user }}"
+      password: "{{ osac_keycloak_admin_password }}"
+    validate_certs: false
+    status_code: 200
+  register: r_kc_token
+  changed_when: false
+
+- name: Set KC token fact
+  ansible.builtin.set_fact:
+    kc_token: "{{ r_kc_token.json.access_token }}"
+  changed_when: false

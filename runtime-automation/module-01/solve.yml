@@ -71,25 +71,7 @@
       failed_when: r_tenant.rc != 0 and 'already exists' not in r_tenant.stderr
 
     - name: Get Keycloak admin token
-      no_log: true
-      ansible.builtin.uri:
-        url: "{{ keycloak_url }}/realms/master/protocol/openid-connect/token"
-        method: POST
-        body_format: form-urlencoded
-        body:
-          grant_type: password
-          client_id: admin-cli
-          username: "{{ osac_keycloak_admin_user }}"
-          password: "{{ osac_keycloak_admin_password }}"
-        validate_certs: false
-        status_code: 200
-      register: r_kc_token
-      changed_when: false
-
-    - name: Set KC token fact
-      ansible.builtin.set_fact:
-        kc_token: "{{ r_kc_token.json.access_token }}"
-      changed_when: false
+      ansible.builtin.import_tasks: kc-token.yml
 
     - name: Verify Keycloak organization exists
       no_log: true
@@ -116,6 +98,9 @@
     # =========================================================================
     # Exercise 2: Set up a corporate identity provider
     # =========================================================================
+
+    - name: Refresh KC token after waiting for the tenant namespace
+      ansible.builtin.import_tasks: kc-token.yml
 
     - name: Read the corporate identity realm
       no_log: true
@@ -280,6 +265,9 @@
       when: r_breakglass_login.rc | default(0) != 0
       no_log: true
       block:
+        - name: Refresh KC token after the break-glass sign-in attempts
+          ansible.builtin.import_tasks: kc-token.yml
+
         - name: Find break-glass user ID in osac realm
           ansible.builtin.uri:
             url: "{{ keycloak_url }}/admin/realms/osac/users?username={{ break_glass_user }}&exact=true"
@@ -381,25 +369,7 @@
       changed_when: false
 
     - name: Refresh KC token before IdP enable check
-      no_log: true
-      ansible.builtin.uri:
-        url: "{{ keycloak_url }}/realms/master/protocol/openid-connect/token"
-        method: POST
-        body_format: form-urlencoded
-        body:
-          grant_type: password
-          client_id: admin-cli
-          username: "{{ osac_keycloak_admin_user }}"
-          password: "{{ osac_keycloak_admin_password }}"
-        validate_certs: false
-        status_code: 200
-      register: r_kc_token_refresh
-      changed_when: false
-
-    - name: Update KC token fact
-      ansible.builtin.set_fact:
-        kc_token: "{{ r_kc_token_refresh.json.access_token }}"
-      changed_when: false
+      ansible.builtin.import_tasks: kc-token.yml
 
     - name: Get realm-level KC IdP for sai-corp
       no_log: true
@@ -467,19 +437,7 @@
       changed_when: false
 
     - name: Refresh KC token for org member check
-      no_log: true
-      ansible.builtin.uri:
-        url: "{{ keycloak_url }}/realms/master/protocol/openid-connect/token"
-        method: POST
-        body_format: form-urlencoded
-        body:
-          grant_type: password
-          client_id: admin-cli
-          username: "{{ osac_keycloak_admin_user }}"
-          password: "{{ osac_keycloak_admin_password }}"
-        validate_certs: false
-      register: r_kc_token2
-      changed_when: false
+      ansible.builtin.import_tasks: kc-token.yml
 
     - name: Verify both users are in KC organization
       no_log: true
@@ -487,7 +445,7 @@
         url: >-
           {{ keycloak_url }}/admin/realms/osac/organizations/{{ r_kc_org.json[0].id }}/members
         headers:
-          Authorization: "Bearer {{ r_kc_token2.json.access_token }}"
+          Authorization: "Bearer {{ kc_token }}"
         validate_certs: false
       register: r_members
       changed_when: false
@@ -603,6 +561,20 @@
       failed_when:
         - r_proj.rc != 0
         - "'already exists' not in r_proj.stderr"
+
+    # Project creation is asynchronous: it is PENDING for a few seconds and is
+    # not listed to members until ACTIVE, which validate.yml also requires.
+    - name: Wait for the project to become ACTIVE
+      ansible.builtin.command: >-
+        osac --config {{ config_alice | quote }} get project {{ project_name }} -o json
+      register: r_project_state
+      changed_when: false
+      until: >-
+        r_project_state.rc == 0 and
+        (r_project_state.stdout | from_json).get('status', {}).get('state', '')
+        in ['ACTIVE', 'PROJECT_STATE_ACTIVE']
+      retries: 20
+      delay: 6
 
     - name: Read Bob's viewer membership
       ansible.builtin.command: >-
