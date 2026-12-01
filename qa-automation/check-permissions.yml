@@ -88,6 +88,7 @@
           loop:
             - label: Read the restricted project
               args: [get, project, "{{ restricted_project }}"]
+              filtered: true
             - label: Create a project
               args: [create, -f, "{{ permission_tmp.path }}/{{ denied_project }}.json"]
               cleanup: {config: "{{ config_alice }}", args: [project, "{{ denied_project }}"]}
@@ -106,11 +107,22 @@
           changed_when: r_denials.rc == 0 and item.args[0] == 'create'
           failed_when: false
 
-        - name: Require an explicit permission denial for each operation
+        # Writes are refused outright. Reads are filtered instead: the platform
+        # returns an empty result rather than disclosing that the object exists.
+        - name: Require an explicit permission denial for each write operation
+          when: not (item.item.filtered | default(false))
           ansible.builtin.assert:
             that:
               - item.rc != 0
               - "'PermissionDenied' in (item.stderr + item.stdout)"
+          loop: "{{ r_denials.results }}"
+          loop_control:
+            label: "{{ item.item.label }}"
+
+        - name: Require filtered reads to return nothing rather than the object
+          when: item.item.filtered | default(false)
+          ansible.builtin.assert:
+            that: restricted_project not in item.stdout
           loop: "{{ r_denials.results }}"
           loop_control:
             label: "{{ item.item.label }}"

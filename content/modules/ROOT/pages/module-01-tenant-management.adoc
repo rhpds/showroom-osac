@@ -788,8 +788,12 @@ osac --config $HOME/bob get project sai-corp-restricted-project
 +
 .Sample output
 ----
-Error: rpc error: code = PermissionDenied desc = permission denied
+There are no objects matching the given criteria.
 ----
++
+Reads are filtered rather than refused: the platform returns an empty result
+instead of a permission error, so Bob cannot tell whether the project exists at
+all. The write attempts below are refused explicitly.
 
 . As Bob, try to add yourself to the restricted project. Creating a ProjectMembership requires administrative access:
 +
