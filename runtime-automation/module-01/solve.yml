@@ -633,8 +633,14 @@
       changed_when: false
       failed_when: "'bob' not in r_bob_whoami.stdout"
 
+    # A new membership takes a few seconds to reach Bob's project listing, which
+    # validate.yml also checks. The listing always carries nameless tenant rows,
+    # so match on the project name rather than on the reported state.
     - name: Bob can see the project he is a member of
       ansible.builtin.shell: osac --config "{{ config_bob }}" get projects
       register: r_bob_projects
       changed_when: false
+      until: project_name in r_bob_projects.stdout
+      retries: 20
+      delay: 6
       failed_when: "project_name not in r_bob_projects.stdout"
