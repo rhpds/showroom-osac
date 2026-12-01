@@ -1,0 +1,68 @@
+---
+# Reading the matching VM and its volumes ties readiness to the API order.
+- name: Check the VM, tenant address, and matching boot DataVolumes
+  ansible.builtin.shell: |
+    set -euo pipefail
+    config={{ config_alice | quote }}
+    instance=$(osac --config "$config" get computeinstance {{ vm_instance_name | quote }} -o json)
+    read -r instance_id ip_address < <(jq -er '
+      select(type == "object" and .status.state == "COMPUTE_INSTANCE_STATE_RUNNING")
+      | select((.id // "") != "" and (.status.internal_ip_address // "") != "")
+      | [.id, .status.internal_ip_address] | @tsv
+    ' <<< "$instance") || { echo 'The compute instance is not running with an assigned IP address' >&2; exit 1; }
+    vms=$(oc get vm -n {{ tenant_name | quote }} -l "osac.openshift.io/compute-instance-id=$instance_id" -o json)
+    vm_name=$(jq -er '.items | select(length == 1) | .[0] | select(.status.printableStatus == "Running") | .metadata.name' <<< "$vms") ||
+      { echo 'Expected one matching running VirtualMachine' >&2; exit 1; }
+    vmi=$(oc get vmi "$vm_name" -n {{ tenant_name | quote }} -o json)
+    jq -e '.status.phase == "Running"' <<< "$vmi" >/dev/null ||
+      { echo 'The matching VirtualMachineInstance is not running' >&2; exit 1; }
+
+    # The RHDP template can use a single masqueraded pod network even when
+    # the API order references the tenant subnet.
+    if pod_network=$(jq -er '
+      .spec.networks | select(length == 1 and .[0].pod != null) | .[0].name
+    ' <<< "$vmi") &&
+      jq -e --arg name "$pod_network" '
+        any(.spec.domain.devices.interfaces[]?; .name == $name and .masquerade != null)
+      ' <<< "$vmi" >/dev/null; then
+      network_type="pod network"
+      cidrs=$(oc get network.config.openshift.io cluster -o json |
+        jq -er '(.status.clusterNetwork // .spec.clusterNetwork)[] | .cidr')
+      jq -e --arg name "$pod_network" --arg ip "$ip_address" '
+        any(.status.interfaces[]?; .name == $name and
+          (.ipAddress == $ip or ((.ipAddresses // []) | index($ip) != null)))
+      ' <<< "$vmi" >/dev/null ||
+        { echo "VM API address $ip_address is not reported on the VMI pod interface" >&2; exit 1; }
+    else
+      network_type="tenant subnet"
+      subnet=$(osac --config "$config" get subnet default-ipv4 -o json)
+      cidrs=$(jq -er '.spec.ipv4_cidr // .spec.ipv4Cidr' <<< "$subnet")
+    fi
+    python3 - "$ip_address" "$network_type" "$cidrs" <<'PYTHON'
+    import ipaddress
+    import sys
+
+    ip, network_type, cidrs = sys.argv[1:]
+    try:
+        address = ipaddress.ip_address(ip)
+        if any(address in ipaddress.ip_network(cidr, strict=False) for cidr in cidrs.split()):
+            sys.exit(0)
+    except ValueError:
+        pass
+    sys.exit(f"Expected a VM address in the {network_type} ({', '.join(cidrs.split())}), got {ip}")
+    PYTHON
+    disks=$(jq -er '[.items[0].spec.template.spec.volumes[] | .dataVolume.name // empty] | select(length > 0) | .[]' <<< "$vms") ||
+      { echo 'No DataVolumes were found on the matching VirtualMachine' >&2; exit 1; }
+    while IFS= read -r disk; do
+      test "$(oc get dv "$disk" -n {{ tenant_name | quote }} -o jsonpath='{.status.phase}')" = Succeeded ||
+        { echo "DataVolume $disk has not finished importing" >&2; exit 1; }
+    done <<< "$disks"
+    echo "$vm_name is running with address $ip_address on the $network_type and imported disks"
+  args:
+    executable: /bin/bash
+  register: r_vm_readiness
+  changed_when: false
+  retries: "{{ 30 if vm_wait_for_ready | default(false) | bool else 1 }}"
+  delay: "{{ 30 if vm_wait_for_ready | default(false) | bool else 0 }}"
+  until: r_vm_readiness.rc == 0
+  ignore_errors: "{{ not (vm_wait_for_ready | default(false) | bool) }}"

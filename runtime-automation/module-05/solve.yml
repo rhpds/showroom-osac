@@ -1,10 +1,10 @@
 ---
-# Optional Module 5: Exploring the Red Hat cloud extensions Platform — solve tasks
-# Generate with: /ftl:rhdp-lab-validator
-- name: Optional Module 05 - Platform exploration solve placeholder
+# Module 5 only reads data. The echo adapter is deployed with the platform, so there is nothing to solve.
+- name: Module 05 - Metering Solve
   hosts: localhost
+  connection: local
   gather_facts: false
   tasks:
-    - name: Placeholder
+    - name: Nothing to do
       ansible.builtin.debug:
-        msg: "Optional Module 5 is read-only. Follow the exploration exercises or run its validator."
+        msg: Module 05 is read-only. The metering echo adapter is deployed with the platform.

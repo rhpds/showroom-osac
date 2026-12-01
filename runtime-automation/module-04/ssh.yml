@@ -1,38 +1,29 @@
 ---
-- name: Get provisioned host for guest access
-  ansible.builtin.command: oc get bmh {{ bmaas_vm_name }} -n {{ osac_namespace }} -o json
-  register: r_host
-  changed_when: false
+- name: Verify SSH and RHCOS on the provisioned BMaaS guest
+  when: bmaas_ssh_instance_id | length > 0
+  ansible.builtin.shell: |
+    set -euo pipefail
+    host=$(oc get bmh {{ bmaas_vm_name | quote }} -n {{ osac_namespace | quote }} -o json)
+    inspected_ip=$(jq -r --arg mac {{ bmaas_vm_mac | quote }}       '[.status.hardware.nics[]? | select(.mac == $mac) | .ip |
+        strings | select(length > 0 and (contains(":") | not))][0] // empty' <<< "$host")
+    # A current DHCP lease can supersede the address recorded during inspection.
+    lease_ip=$(sudo ssh {{ bmf | quote }} virsh net-dhcp-leases default |
+      awk -v mac={{ bmaas_vm_mac | quote }} '
+        tolower($3) == tolower(mac) && $4 == "ipv4" { split($5, addr, "/"); print addr[1] }
+      ' | tail -n 1) || lease_ip=
+    guest_ip=${lease_ip:-$inspected_ip}
+    test -n "$guest_ip" || { echo 'No IPv4 address found for the expected boot NIC' >&2; exit 1; }
 
-- name: Select guest IPv4 address for the boot NIC
-  ansible.builtin.set_fact:
-    bmaas_guest_ip: >-
-      {{ (r_host.stdout | from_json).status.hardware.nics
-         | selectattr('mac', 'equalto', bmaas_vm_mac) | selectattr('ip', 'defined')
-         | rejectattr('ip', 'search', ':') | map(attribute='ip') | first | default('') }}
-
-- name: Verify SSH through the BMF host
-  ansible.builtin.command:
-    argv:
-      - ssh
-      - -i
-      - "{{ bastion_home }}/.ssh/id_ed25519"
-      - -o
-      - BatchMode=yes
-      - -o
-      - IdentitiesOnly=yes
-      - -o
-      - StrictHostKeyChecking=accept-new
-      - -o
-      - UserKnownHostsFile={{ bastion_home }}/.ssh/bmaas-{{ (r_instance.stdout | from_json).id }}-known-hosts
-      - -o
-      - ConnectTimeout=10
-      - -o
-      - "ProxyCommand=sudo ssh -W %h:%p root@{{ bmf }}"
-      - core@{{ bmaas_guest_ip }}
-      - cat /etc/os-release
+    ssh -i {{ (bastion_home ~ '/.ssh/id_ed25519') | quote }} \
+      -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+      -o {{ ('UserKnownHostsFile=' ~ bastion_home ~ '/.ssh/bmaas-' ~ bmaas_ssh_instance_id ~ '-known-hosts') | quote }} \
+      -o ConnectTimeout=10 -o {{ ('ProxyCommand=sudo ssh -W %h:%p root@' ~ bmf) | quote }} \
+      "core@$guest_ip" 'cat /etc/os-release'
+  args:
+    executable: /bin/bash
   register: r_ssh
   changed_when: false
   until: r_ssh.rc == 0 and 'Red Hat Enterprise Linux CoreOS' in r_ssh.stdout
-  retries: 24
-  delay: 10
+  retries: "{{ 24 if bmaas_ssh_wait | default(false) | bool else 1 }}"
+  delay: "{{ 10 if bmaas_ssh_wait | default(false) | bool else 0 }}"
+  ignore_errors: "{{ not (bmaas_ssh_wait | default(false) | bool) }}"

@@ -1,0 +1,18 @@
+---
+- name: Check the platform's local backend, active block tier, and tenant storage class
+  ansible.builtin.shell: |
+    set -euo pipefail
+    osac --config {{ config_admin | quote }} get storagebackend |
+      awk '$NF == "local" { found=1 } END { exit !found }' ||
+      { echo 'Missing local storage backend' >&2; exit 1; }
+    osac --config {{ config_admin | quote }} get storagetier |
+      awk '$2 == "local" && $(NF-1) == "BLOCK" && $NF == "ACTIVE" { found=1 } END { exit !found }' ||
+      { echo 'Local block storage tier is missing or inactive' >&2; exit 1; }
+    provisioner=$(oc get storageclass {{ ('osac-' ~ tenant_name ~ '-local') | quote }} -o jsonpath='{.provisioner}')
+    test "$provisioner" = topolvm.io ||
+      { echo "Expected topolvm.io, got $provisioner" >&2; exit 1; }
+  args:
+    executable: /bin/bash
+  register: r_vm_storage
+  changed_when: false
+  failed_when: false

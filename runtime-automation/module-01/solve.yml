@@ -39,48 +39,36 @@
 
     # The module logs the admin config in to the private API and leaves it there.
     # Later modules rely on that — a public session cannot read storage tiers.
-    - name: Login as platform admin (private API)
+    - name: Ensure the platform administrator session is usable
+      ansible.builtin.import_tasks: ../tasks/platform-login.yml
+
+    - name: Look up the tenant on the hub
+      ansible.builtin.command: >-
+        oc get tenant {{ tenant_name }} -n {{ osac_namespace }} --ignore-not-found -o name
+      register: r_existing_tenant
+      changed_when: false
+
+    - name: Create the tenant if absent using an isolated bootstrap session
+      when: r_existing_tenant.stdout | length == 0
       no_log: true
-      ansible.builtin.shell: >-
-        osac --config "{{ config_admin }}" login --insecure --private
-        --issuer="{{ keycloak_url }}/realms/osac"
-        --flow=password
-        --user={{ osac_admin_user | quote }}
-        --password={{ osac_admin_password | quote }}
-        {{ fulfillment_api_url }}
-      changed_when: false
-
-    - name: Login to private API for tenant creation
-      ansible.builtin.shell: >-
-        osac --config "{{ config_admin }}" login --insecure --private
-        --token-script "oc create token admin -n {{ osac_namespace }}"
-        --address "{{ fulfillment_api_url }}"
-      changed_when: false
-
-    - name: Create tenant
       ansible.builtin.shell: |
-        cat > /tmp/tenant.yaml <<'EOF'
+        set -euo pipefail
+        bootstrap=$(mktemp -d)
+        trap 'rm -rf -- "$bootstrap"' EXIT
+        osac --config "$bootstrap/cli" login --insecure --private \
+          --token-script "oc create token admin -n {{ osac_namespace }}" \
+          --address {{ fulfillment_api_url | quote }}
+        cat > "$bootstrap/tenant.yaml" <<'EOF_TENANT'
         "@type": type.googleapis.com/osac.private.v1.Tenant
         metadata:
           name: {{ tenant_name }}
-        EOF
-        osac --config "{{ config_admin }}" create -f /tmp/tenant.yaml
+        EOF_TENANT
+        osac --config "$bootstrap/cli" create -f "$bootstrap/tenant.yaml"
+      args:
+        executable: /bin/bash
       register: r_tenant
-      changed_when: "'Created tenant' in r_tenant.stdout"
-      failed_when:
-        - r_tenant.rc != 0
-        - "'already exists' not in r_tenant.stderr"
-
-    - name: Restore admin private API session as the admin user
-      no_log: true
-      ansible.builtin.shell: >-
-        osac --config "{{ config_admin }}" login --insecure --private
-        --issuer="{{ keycloak_url }}/realms/osac"
-        --flow=password
-        --user={{ osac_admin_user | quote }}
-        --password={{ osac_admin_password | quote }}
-        {{ fulfillment_api_url }}
-      changed_when: false
+      changed_when: r_tenant.rc == 0
+      failed_when: r_tenant.rc != 0 and 'already exists' not in r_tenant.stderr
 
     - name: Get Keycloak admin token
       no_log: true
@@ -129,7 +117,19 @@
     # Exercise 2: Set up a corporate identity provider
     # =========================================================================
 
+    - name: Read the corporate identity realm
+      no_log: true
+      ansible.builtin.uri:
+        url: "{{ keycloak_url }}/admin/realms/{{ idp_realm }}"
+        headers:
+          Authorization: "Bearer {{ kc_token }}"
+        validate_certs: false
+        status_code: [200, 404]
+      register: r_idp_realm
+      changed_when: false
+
     - name: Create sai-corp-idp realm
+      when: r_idp_realm.status == 404
       no_log: true
       ansible.builtin.uri:
         url: "{{ keycloak_url }}/admin/realms"
@@ -147,6 +147,10 @@
       changed_when: r_realm_create.status == 201
 
     - name: Set sai-corp-idp session limits to 24h
+      when: >-
+        r_idp_realm.status == 404 or
+        r_idp_realm.json.ssoSessionIdleTimeout | default(0) != 86400 or
+        r_idp_realm.json.ssoSessionMaxLifespan | default(0) != 86400
       no_log: true
       ansible.builtin.uri:
         url: "{{ keycloak_url }}/admin/realms/{{ idp_realm }}"
@@ -159,8 +163,20 @@
           ssoSessionMaxLifespan: 86400
         validate_certs: false
         status_code: [204]
+      changed_when: true
+
+    - name: Find the federation client
+      no_log: true
+      ansible.builtin.uri:
+        url: "{{ keycloak_url }}/admin/realms/{{ idp_realm }}/clients?clientId={{ idp_client_id }}"
+        headers:
+          Authorization: "Bearer {{ kc_token }}"
+        validate_certs: false
+      register: r_federation_clients
+      changed_when: false
 
     - name: Create OIDC federation client
+      when: r_federation_clients.json | selectattr('clientId', 'equalto', idp_client_id) | list | length == 0
       no_log: true
       ansible.builtin.uri:
         url: "{{ keycloak_url }}/admin/realms/{{ idp_realm }}/clients"
@@ -182,6 +198,17 @@
       register: r_client_create
       changed_when: r_client_create.status == 201
 
+    - name: Read the corporate identities
+      no_log: true
+      ansible.builtin.uri:
+        url: "{{ keycloak_url }}/admin/realms/{{ idp_realm }}/users?username={{ item }}&exact=true"
+        headers:
+          Authorization: "Bearer {{ kc_token }}"
+        validate_certs: false
+      loop: ["{{ tenant_admin }}", "{{ tenant_user }}"]
+      register: r_corporate_users
+      changed_when: false
+
     - name: Create IdP users
       no_log: true
       ansible.builtin.uri:
@@ -191,10 +218,10 @@
           Authorization: "Bearer {{ kc_token }}"
         body_format: json
         body:
-          username: "{{ item.username }}"
-          firstName: "{{ item.first }}"
+          username: "{{ item.item }}"
+          firstName: "{{ item.item | capitalize }}"
           lastName: Sai
-          email: "{{ item.username }}@sai-corp.example.com"
+          email: "{{ item.item }}@sai-corp.example.com"
           enabled: true
           emailVerified: true
           credentials:
@@ -203,13 +230,54 @@
               temporary: false
         validate_certs: false
         status_code: [201, 409]
-      loop:
-        - { username: alice, first: Alice }
-        - { username: bob, first: Bob }
+      loop: "{{ r_corporate_users.results }}"
+      when: item.json | length == 0
       register: r_user_create
       changed_when: r_user_create.status == 201
 
-    - name: Set break-glass password as non-temporary via KC admin API
+    - name: Check whether the break-glass CLI session is usable
+      no_log: true
+      ansible.builtin.shell: |
+        set -o pipefail
+        osac --config {{ config_breakglass | quote }} whoami |
+          grep -Fxq {{ ('Logged in as: ' ~ break_glass_user) | quote }} &&
+          osac --config {{ config_breakglass | quote }} get secrets >/dev/null
+      args:
+        executable: /bin/bash
+      register: r_breakglass_session
+      changed_when: false
+      failed_when: false
+
+    - name: Try the workshop break-glass password before resetting it
+      when: r_breakglass_session.rc != 0
+      no_log: true
+      ansible.builtin.command:
+        argv:
+          - osac
+          - --config
+          - "{{ config_breakglass }}"
+          - login
+          - --insecure
+          - --flow=password
+          - --issuer={{ keycloak_url }}/realms/osac
+          - --user={{ break_glass_user }}
+          - --password={{ osac_user_password }}
+          - "{{ fulfillment_api_url }}"
+      register: r_breakglass_login
+      changed_when: false
+      failed_when: false
+
+    - name: Require a credential error before resetting the break-glass password
+      when: r_breakglass_login.rc | default(0) != 0
+      ansible.builtin.assert:
+        that: >-
+          (r_breakglass_login.stderr ~ r_breakglass_login.stdout)
+          is search('(?i)invalid_grant|invalid user credentials|account is not fully set up')
+        fail_msg: Break-glass sign-in failed for a reason other than rejected credentials.
+        quiet: true
+
+    - name: Set the break-glass password when the workshop password is unavailable
+      when: r_breakglass_login.rc | default(0) != 0
       no_log: true
       block:
         - name: Find break-glass user ID in osac realm
@@ -237,7 +305,8 @@
             status_code: 204
           changed_when: true
 
-    - name: Login as break-glass user
+    - name: Login as break-glass user after a password reset
+      when: r_breakglass_login.rc | default(0) != 0
       no_log: true
       ansible.builtin.shell: >-
         osac --config "{{ config_breakglass }}" login --insecure
@@ -248,7 +317,17 @@
         {{ fulfillment_api_url }}
       changed_when: false
 
+    - name: Read the tenant OIDC secret
+      no_log: true
+      ansible.builtin.command: >-
+        osac --config {{ config_breakglass | quote }} get secret idp-client-secret -o json
+      register: r_existing_secret
+      changed_when: false
+      failed_when: r_existing_secret.rc != 0 and 'NotFound' not in r_existing_secret.stderr
+
     - name: Create OSAC secret for IdP client secret
+      no_log: true
+      when: r_existing_secret.rc != 0 or (r_existing_secret.stdout | from_json) | length == 0
       ansible.builtin.shell: >-
         echo -n {{ idp_client_secret | quote }} | osac --config "{{ config_breakglass }}"
         create secret --name idp-client-secret
@@ -259,7 +338,15 @@
         - r_secret.rc != 0
         - "'already exists' not in r_secret.stderr"
 
+    - name: Read the tenant identity provider
+      ansible.builtin.command: >-
+        osac --config {{ config_breakglass | quote }} get identityprovider {{ tenant_name }} -o json
+      register: r_existing_idp
+      changed_when: false
+      failed_when: r_existing_idp.rc != 0 and 'NotFound' not in r_existing_idp.stderr
+
     - name: Create identity provider
+      when: r_existing_idp.rc != 0 or (r_existing_idp.stdout | from_json) | length == 0
       ansible.builtin.shell: |
         cat > /tmp/idp.yaml <<EOF
         "@type": type.googleapis.com/osac.public.v1.IdentityProvider
@@ -405,19 +492,19 @@
       register: r_members
       changed_when: false
       failed_when: >-
-        r_members.json | map(attribute='username') | intersect(['alice', 'bob']) | length < 2
+        r_members.json | map(attribute='username') | intersect([tenant_admin, tenant_user]) | length < 2
 
     # =========================================================================
     # Exercise 4: Assign roles and manage projects
     # Admin and Alice are already logged in — no re-login needed.
     # =========================================================================
 
-    - name: Get Alice user ID
-      ansible.builtin.shell: >-
-        osac --config "{{ config_admin }}" get user {{ tenant_admin }} -o json | jq -r .id
-      register: r_alice_id
-      changed_when: false
-      failed_when: r_alice_id.stdout | length < 10
+    - name: Read Alice's existing workshop role binding
+      ansible.builtin.import_tasks: rolebinding.yml
+
+    - name: Require a successful role binding lookup
+      ansible.builtin.assert:
+        that: r_rolebindings.rc == 0
 
     - name: Get tenant-admin role ID
       ansible.builtin.shell: >-
@@ -428,11 +515,12 @@
       failed_when: r_role_id.stdout | trim | length < 10
 
     - name: Create tenant-admin RoleBinding for Alice
+      when: alice_admin_bindings | length == 0
       ansible.builtin.shell: |
         cat > /tmp/rolebinding.yaml <<EOF
         "@type": type.googleapis.com/osac.public.v1.RoleBinding
         metadata:
-          name: tenant-admin-binding
+          name: {{ tenant_admin_binding }}
           tenant: {{ tenant_name }}
         spec:
           role:
@@ -449,7 +537,7 @@
 
     - name: Verify RoleBinding is ready
       ansible.builtin.shell: >-
-        osac --config "{{ config_admin }}" get rolebinding tenant-admin-binding --tenant {{ tenant_name }} -o yaml
+        osac --config "{{ config_admin }}" get rolebinding {{ (alice_admin_bindings | first).metadata.name if alice_admin_bindings | length > 0 else tenant_admin_binding }} --tenant {{ tenant_name }} -o yaml
         | grep 'state: ROLE_BINDING_STATE_READY'
       register: r_rb_ready
       retries: 10
@@ -457,7 +545,18 @@
       until: r_rb_ready.rc == 0
       changed_when: false
 
-    - name: Re-login Alice to refresh token with new role
+    - name: Verify the ready binding grants Alice the tenant administrator role
+      ansible.builtin.import_tasks: rolebinding.yml
+
+    - name: Require Alice's ready role binding
+      ansible.builtin.assert:
+        that: >-
+          alice_admin_bindings | selectattr('status.state', 'defined') |
+          selectattr('status.state', 'equalto', 'ROLE_BINDING_STATE_READY') | list | length > 0
+
+    - name: Refresh Alice's session if it predates her tenant administrator role
+      environment:
+        OSAC_EXPECTED_ROLE: tenant-admin
       no_log: true
       ansible.builtin.shell: >-
         {{ device_login_script }}
@@ -478,7 +577,15 @@
       changed_when: false
       failed_when: r_alice_users.rc != 0
 
+    - name: Read the default project
+      ansible.builtin.command: >-
+        osac --config {{ config_alice | quote }} get project {{ project_name }} -o json
+      register: r_existing_project
+      changed_when: false
+      failed_when: r_existing_project.rc != 0 and 'NotFound' not in r_existing_project.stderr
+
     - name: Create project
+      when: r_existing_project.rc != 0 or (r_existing_project.stdout | from_json) | length == 0
       ansible.builtin.shell: |
         cat > ${HOME}/yaml/sai-project.yaml <<'EOF'
         "@type": type.googleapis.com/osac.public.v1.Project
@@ -497,7 +604,15 @@
         - r_proj.rc != 0
         - "'already exists' not in r_proj.stderr"
 
+    - name: Read Bob's viewer membership
+      ansible.builtin.command: >-
+        osac --config {{ config_alice | quote }} get projectmembership bob-viewer -o json
+      register: r_existing_membership
+      changed_when: false
+      failed_when: r_existing_membership.rc != 0 and 'NotFound' not in r_existing_membership.stderr
+
     - name: Create ProjectMembership for Bob as viewer
+      when: r_existing_membership.rc != 0 or (r_existing_membership.stdout | from_json) | length == 0
       ansible.builtin.shell: |
         cat > ${HOME}/yaml/bob-membership.yaml <<'EOF'
         "@type": type.googleapis.com/osac.public.v1.ProjectMembership
@@ -531,7 +646,7 @@
     # denial checks live in validate.yml, where they are read-only.
     # =========================================================================
 
-    - name: Re-login Bob to refresh token with project membership
+    - name: Confirm Bob has a usable CLI session
       no_log: true
       ansible.builtin.shell: >-
         {{ device_login_script }}

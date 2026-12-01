@@ -1,73 +1,54 @@
 = Introduction to Red Hat cloud extensions
 
-Welcome to Introduction to Red Hat cloud extensions!
+You're a platform engineer at Sovereign Cloud Corp, a European government services provider. Your team needs to operate a sovereign cloud platform on OpenShift that supports isolated government tenants, provisions workloads through a service catalog, and integrates with Keycloak for identity management.
 
-You're a Platform Engineer at Sovereign Cloud Corp, a European government services provider. Leadership has handed you a critical mission: deploy a sovereign cloud platform on OpenShift that meets strict data sovereignty and regulatory compliance requirements. The platform must support multiple government tenants, automate workload provisioning through a service catalog, and integrate with Keycloak for identity management.
-
-This isn't just another cloud deployment. Your government clients need to know their data never leaves their jurisdiction, and every workload must be provisioned through an auditable, compliant process. You have the tools — and this workshop shows you how to use them.
+In this workshop, you'll onboard the company's first tenant, SAI Corp, and use the catalog to provision workloads with the permissions assigned to each user.
 
 == What you'll learn
 
-In this workshop, you will:
+* Create a tenant, configure federated sign-in, and verify role-based access control (RBAC)
+* Use the Red Hat cloud extensions web UI and the `osac` CLI to manage tenants and workloads
+* Publish catalog items and provision virtual machines, hosted OpenShift clusters, and dedicated servers
+* Verify that tenant users can access their workloads with the intended permissions
+* Inspect metering events for catalog workloads
 
-* Create and manage multi-tenant environments with storage
-* Use the Red Hat cloud extensions user interface as well as the `osac` CLI to create catalog items and deploy workloads
-* Provision virtual machines on demand through the VMaaS service catalog
-* Order hosted OpenShift clusters using the CaaS catalog
-* Order dedicated servers through the BMaaS catalog and manage their lifecycle
-* Verify tenant readiness and workload access
+== Audience and prerequisites
 
-Optional Module 5 lets you explore the platform architecture, inspect Keycloak and Kafka, and verify platform health. You can complete the entire core workshop without it.
+This intermediate workshop is for platform engineers and cloud architects who want to operate a multi-tenant Red Hat cloud extensions platform.
 
-== Who this is for
+You should be familiar with:
 
-This workshop is designed for Platform Engineers and Cloud Architects who want to deploy and manage a complete Red Hat cloud extensions platform, including multi-tenant environments and automated workload provisioning.
-
-**Experience level**: Intermediate
-
-== Prerequisites
-
-Before starting this workshop, you should have:
-
-* Familiarity with OpenShift or Kubernetes concepts (pods, namespaces, operators)
-* OpenShift concepts — projects, namespaces, operators, and the `oc` CLI
-* Kubernetes resource types, including Custom Resource Definitions (CRDs)
+* OpenShift or Kubernetes concepts, including pods, namespaces, operators, and custom resource definitions (CRDs)
+* Running commands in a Linux terminal with `oc` or `kubectl`
 * Reading and editing YAML
-* Familiarity with Virtual Machines and VM management concepts
-* Linux command-line usage at an intermediate level
-* Basic command-line experience with `oc` or `kubectl`
-* Understanding of multi-tenancy and role-based access control (RBAC)
+* Basic virtual machine management
+* Multi-tenancy and RBAC
 
 == Workshop environment
 
-Your environment includes a pre-deployed OpenShift cluster with Red Hat cloud extensions already installed. All platform components — the fulfillment service, Keycloak identity management, Kafka event streaming, and the Red Hat cloud extensions UI — are running and ready to use.
+Red Hat cloud extensions is already installed on your OpenShift cluster. The environment includes the fulfillment service, Keycloak for identity management, Kafka for event streaming, and the Red Hat cloud extensions web UI.
 
-You will work through the modules using two tabs in your lab interface:
+Follow the instructions on the left. Use the lab tabs on the right:
 
-* *Instructions*: - on the left, for step-by-step guidance and explanations
-* *Lab*: - on the right, for access to the Red Hat cloud extensions UI, OpenShift Console, and a terminal for CLI commands
-** *Red Hat cloud extensions Console* - to administer Red Hat cloud extensions
-** *OpenShift Console* — for visual exploration of the cluster and platform components
-** *Keycloak Console* - to explore identity management and user roles
-** *Terminal* — for CLI commands using the `oc` and `osac` tools
+* *Red Hat cloud extensions* to administer the platform and manage tenant resources
+* *Terminal* to run `oc` and `osac` commands
 
-Your access details are provided in the **Credentials** page for reference. They are also provided in the instructions at the point where you need them.
+The xref:credentials.adoc[Credentials] page has links to the OpenShift and Keycloak consoles, along with sign-in details for the lab. The exercises also provide credentials where you need them.
 
-== Timing and Schedule
+== Workshop schedule
 
-=== Core workshop (120 minutes, plus provisioning waits)
+=== Core workshop (135 minutes, plus provisioning waits)
 
-* *Module 1*: Tenant Onboarding and Identity Management (30 minutes)
-* *Module 2*: Virtual Machine as a Service — VMaaS (30 minutes)
-* *Module 3*: Cluster as a Service — CaaS (30 minutes)
-* *Module 4*: Bare Metal as a Service — BMaaS (30 minutes)
+* Module 1. xref:module-01-tenant-management.adoc[Tenant Onboarding and Identity Management] (30 minutes)
+* Module 2. xref:module-02-vmaas.adoc[Virtual Machine as a Service (VMaaS)] (30 minutes)
+* Module 3. xref:module-03-caas.adoc[Cluster as a Service (CaaS)] (30 minutes)
+* Module 4. xref:module-04-bmaas.adoc[Bare Metal as a Service (BMaaS)] (30 minutes)
+* Module 5. xref:module-05-metering.adoc[Metering Cloud Resources] (15 minutes)
 
-Start with xref:module-01-tenant-management.adoc[Module 1: Tenant Onboarding and Identity Management]. Modules 2–4 use the tenant and users created there. Module 4 uses separate bare-metal capacity and does not require a CaaS cluster from Module 3.
+Start with Module 1 to create the tenant and users that the workload exercises use. Module 4 uses separate bare-metal capacity and can run independently of the cluster you order in Module 3. In Module 5, you can inspect the metering adapter immediately. To filter events by resource, complete at least one workload module first.
 
-Work at your own pace and pause between modules as needed. Allow additional time for inspection, image downloads, and provisioning in Modules 3 and 4.
+Work at your own pace and pause between modules as needed. Allow additional time for host inspection, image downloads, and provisioning in Modules 3 and 4.
 
 === Optional platform exploration (10 minutes)
 
-* *Module 5*: xref:module-05-platform-overview.adoc[Exploring the Red Hat cloud extensions Platform]
-
-After the core modules, you can inspect the services behind the workflows or go directly to the xref:conclusion.adoc[Conclusion and Next Steps]. Module 5 is fully optional and is not a prerequisite for any other module. Completing it brings the workshop to 130 minutes, plus provisioning waits.
+Module 6, xref:module-06-platform-overview.adoc[Exploring the Red Hat cloud extensions Platform], covers platform health, the web UI, Keycloak, and Kafka. After the core modules, you can explore these services or go directly to xref:conclusion.adoc[Conclusion and Next Steps].

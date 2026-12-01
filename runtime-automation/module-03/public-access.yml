@@ -1,0 +1,28 @@
+---
+- name: Get hosted nodes through the published API hostname
+  when:
+    - caas_api_host | length > 0
+    - caas_has_admin_kubeconfig | bool
+  ansible.builtin.command: >-
+    oc --kubeconfig=/tmp/{{ order_name }}/kubeconfig --server=https://{{ caas_api_host }}
+    --insecure-skip-tls-verify --request-timeout=20s get nodes -o json
+  register: r_public_api
+  changed_when: false
+  failed_when: false
+  until: r_public_api.rc == 0
+  retries: "{{ 12 if caas_wait_for_public_access | default(false) | bool else 1 }}"
+  delay: "{{ 10 if caas_wait_for_public_access | default(false) | bool else 0 }}"
+  ignore_errors: true
+
+- name: Check the public console over trusted TLS
+  when: caas_console_host | length > 0
+  ansible.builtin.uri:
+    url: "https://{{ caas_console_host }}/"
+    validate_certs: true
+    timeout: 20
+  register: r_public_console
+  failed_when: false
+  until: r_public_console.status | default(0) == 200
+  retries: "{{ 12 if caas_wait_for_public_access | default(false) | bool else 1 }}"
+  delay: "{{ 10 if caas_wait_for_public_access | default(false) | bool else 0 }}"
+  ignore_errors: true

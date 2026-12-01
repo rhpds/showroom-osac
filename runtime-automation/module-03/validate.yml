@@ -45,6 +45,8 @@
       - '{{ tenant_name }}'
     changed_when: false
     no_log: true
+  - name: Verify the lab provisioning prerequisites
+    ansible.builtin.import_tasks: prerequisites.yml
   - name: Get cluster fulfillment configuration
     ansible.builtin.command: oc get cm cluster-fulfillment-ig -n {{ osac_namespace }} -o json
     register: r_config
@@ -188,6 +190,13 @@
       query_result: '{{ (r_nodepools.stdout | from_json) if r_nodepools.rc | default(1) == 0 else {} }}'
     ansible.builtin.set_fact:
       nodepools: '{{ query_result if query_result is mapping else (query_result | first | default({})) }}'
+  - name: Get the Machines in the hosted control plane namespace
+    ansible.builtin.command: oc get machines.cluster.x-k8s.io -n {{ hcp_ns }}-{{ order_name }} -o json
+    register: r_caas_machines
+    changed_when: false
+    failed_when: false
+    when: order_name | length > 0
+
   - name: Get the worker Agent
     ansible.builtin.command: oc get agent {{ agent_name }} -n {{ osac_namespace }} -o json
     register: r_agent
@@ -254,6 +263,15 @@
       query_result: '{{ (r_nodes.stdout | from_json) if r_nodes.rc | default(1) == 0 else {} }}'
     ansible.builtin.set_fact:
       nodes: '{{ query_result if query_result is mapping else (query_result | first | default({})) }}'
+  - name: Read the hosted cluster version
+    ansible.builtin.command: >-
+      oc --kubeconfig=/tmp/{{ order_name }}/kubeconfig --server=https://{{ api_vip }}:6443
+      --insecure-skip-tls-verify --request-timeout=20s get clusterversion version -o json
+    register: r_caas_version
+    changed_when: false
+    failed_when: false
+    when: r_nodes.rc | default(1) == 0
+
   - name: Get published API route
     ansible.builtin.command: oc get route api-{{ order_name }} -n osac-hosted-access -o json
     register: r_api_route
@@ -276,14 +294,31 @@
       query_result: '{{ (r_console_route.stdout | from_json) if r_console_route.rc | default(1) == 0 else {} }}'
     ansible.builtin.set_fact:
       console_route: '{{ query_result if query_result is mapping else (query_result | first | default({})) }}'
-  - name: Check console over trusted TLS
-    ansible.builtin.uri:
-      url: https://{{ console_route.get('spec', {}).get('host', '') }}/
-      validate_certs: true
-      timeout: 20
-    when: console_route.get('spec', {}).get('host', '') | length > 0
-    register: r_console
-    failed_when: false
+  - name: Verify the published API and console
+    ansible.builtin.import_tasks: public-access.yml
+    vars:
+      caas_api_host: "{{ api_route.get('spec', {}).get('host', '') }}"
+      caas_console_host: "{{ console_route.get('spec', {}).get('host', '') }}"
+      caas_has_admin_kubeconfig: "{{ admin_secret.get('data', {}).get('kubeconfig', '') | length > 0 }}"
+
+  - name: Match the expected Ready worker to its hub Machine
+    vars:
+      machines: "{{ (r_caas_machines.stdout | from_json).get('items', []) if r_caas_machines.rc | default(1) == 0 else [] }}"
+      expected_provider_id: "agent://{{ agent_name }}"
+    ansible.builtin.set_fact:
+      caas_worker_matches_machine: >-
+        {%- set matches = namespace(workers=[]) -%}
+        {%- for node in nodes.get('items', []) if node.get('spec', {}).get('providerID', '') == expected_provider_id -%}
+          {%- set ready = node.get('status', {}).get('conditions', []) |
+            selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list -%}
+          {%- for machine in machines if machine.get('spec', {}).get('providerID', '') == expected_provider_id -%}
+            {%- if ready and (machine.get('status', {}).get('nodeRef') or {}).get('name', '') == node.metadata.name -%}
+              {%- set matches.workers = matches.workers + [node.metadata.name] -%}
+            {%- endif -%}
+          {%- endfor -%}
+        {%- endfor -%}
+        {{ agent_name | length > 0 and matches.workers | length == 1 }}
+
   - name: Show observed cluster and order state
     ansible.builtin.debug:
       msg:
@@ -295,6 +330,9 @@
   - name: Build task results
     ansible.builtin.set_fact:
       module03_checks:
+        Sushy Redfish endpoint responds: "{{ r_caas_sushy.status | default(0) == 200 }}"
+        Metal3 inventory uses the expected namespace: "{{ r_caas_inventory.rc == 0 }}"
+        Tenant network class has the expected managers: "{{ r_caas_network_class.rc == 0 }}"
         Cluster fulfillment uses dns.noop and a hosted base domain: '{{ config.get(''data'', {}).get(''DNS_CLASS'',
           '''') == ''dns.noop.dns'' and config.get(''data'', {}).get(''HOSTED_CLUSTER_BASE_DOMAIN'', '''') | length
           > 0 }}'
@@ -322,17 +360,21 @@
           ''equalto'', ''Available'') | selectattr(''status'', ''equalto'', ''True'') | list | length > 0 }}'
         Worker Agent completed installation: '{{ agent.get(''status'', {}).get(''progress'', {}).get(''currentStage'',
           '''') == ''Done'' }}'
-        Hosted NodePool requests one worker: '{{ nodepools.get(''items'', []) | selectattr(''spec.clusterName'',
-          ''equalto'', order_name) | selectattr(''spec.replicas'', ''equalto'', 1) | list | length > 0 }}'
-        Hosted admin kubeconfig is available: '{{ admin_secret.get(''data'', {}).get(''kubeconfig'', '''') | length
-          > 0 }}'
-        Hosted cluster has a Ready worker: '{{ nodes.get(''items'', []) | map(attribute=''status.conditions'', default=[])
-          | flatten | selectattr(''type'', ''equalto'', ''Ready'') | selectattr(''status'', ''equalto'', ''True'')
-          | list | length > 0 }}'
+        Hosted NodePool requests and reports one worker: >-
+          {{ nodepools.get('items', []) | selectattr('spec.clusterName', 'equalto', order_name) |
+             selectattr('spec.replicas', 'equalto', 1) | selectattr('status.replicas', 'defined') |
+             selectattr('status.replicas', 'equalto', 1) | list | length == 1 }}
+        Hosted admin kubeconfig is available: "{{ admin_secret.get('data', {}).get('kubeconfig', '') | length > 0 }}"
+        Expected Ready worker matches its hub Machine: "{{ caas_worker_matches_machine }}"
+        Hosted cluster version is available: >-
+          {{ r_caas_version.rc | default(1) == 0 and
+             (r_caas_version.stdout | from_json).get('status', {}).get('conditions', []) |
+             selectattr('type', 'equalto', 'Available') | selectattr('status', 'equalto', 'True') | list | length > 0 }}
         Hosted API route is admitted: '{{ api_route.get(''status'', {}).get(''ingress'', []) | map(attribute=''conditions'',
           default=[]) | flatten | selectattr(''type'', ''equalto'', ''Admitted'') | selectattr(''status'', ''equalto'',
           ''True'') | list | length > 0 }}'
-        Hosted console is reachable with trusted TLS: '{{ r_console.status | default(0) == 200 }}'
+        Authenticated request succeeds through the public API: "{{ r_public_api.rc | default(1) == 0 }}"
+        Hosted console is reachable with trusted TLS: "{{ r_public_console.status | default(0) == 200 }}"
   - name: Validate all tasks
     delegate_to: localhost
     validation_check:

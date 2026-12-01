@@ -87,8 +87,9 @@
              existing_instance.get('spec', {}).get('catalog_item', {}).get('name', '') == bmaas_catalog_item and
              existing_instance.get('spec', {}).get('instance_type', {}).get('name', '') == bmaas_instance_type)
           - >-
-            existing_host.get('metadata', {}).get('labels', {}).get('osac.openshift.io/host-type', bmaas_host_type)
-            == bmaas_host_type
+            existing_host | length == 0 or
+            existing_host.get('metadata', {}).get('labels', {}).get('osac.openshift.io/host-type', '') == bmaas_host_type
+          - existing_host | length == 0 or existing_host.get('spec', {}).get('bootMACAddress', '') == bmaas_vm_mac
         fail_msg: >-
           The selected host is CaaS capacity, is deleting, or belongs to another workload.
           Use a separate BMaaS host; do not delete or relabel an occupied host.
@@ -116,24 +117,25 @@
       register: r_vm
       changed_when: "'exists' not in r_vm.stdout"
 
-    - name: Check existing VM firmware and MAC before enrollment
-      ansible.builtin.shell: |
-        set -euo pipefail
-        sudo ssh {{ bmf | quote }} virsh -c qemu:///system dumpxml {{ bmaas_vm_name | quote }} > /tmp/osac-bmaas-domain.xml
-        python3 - <<'PY'
-        import xml.etree.ElementTree as ET
-        root = ET.parse('/tmp/osac-bmaas-domain.xml').getroot()
-        assert root.findtext('os/loader') == '/usr/share/edk2/ovmf/OVMF_CODE.fd', 'Expected non-secure-boot OVMF firmware'
-        assert '{{ bmaas_vm_mac }}' in [n.get('address') for n in root.findall('devices/interface/mac')], 'Unexpected VM MAC'
-        PY
-      args:
-        executable: /bin/bash
-      changed_when: false
+    - name: Verify the BMaaS VM firmware and MAC
+      ansible.builtin.import_tasks: ../tasks/check-libvirt-host.yml
+      vars:
+        lab_vm_name: "{{ bmaas_vm_name }}"
+        lab_vm_mac: "{{ bmaas_vm_mac }}"
 
     - name: Read VM UUID
       ansible.builtin.command: sudo ssh {{ bmf }} virsh -c qemu:///system domuuid {{ bmaas_vm_name }}
       register: r_uuid
       changed_when: false
+
+    - name: Confirm an existing host points to the expected BMaaS VM
+      when: existing_host | length > 0
+      ansible.builtin.assert:
+        that:
+          - >-
+            existing_host.get('spec', {}).get('bmc', {}).get('address', '') ==
+            'redfish-virtualmedia+http://' ~ bmf ~ ':8000/redfish/v1/Systems/' ~ (r_uuid.stdout | trim)
+        fail_msg: The existing BMaaS host does not point to the expected libvirt VM.
 
     - name: Enroll the new host with its BMC credentials
       when: existing_host | length == 0
@@ -325,14 +327,24 @@
           - --user-data={{ bmaas_ignition | to_json }}
           - --run-strategy=Always
       changed_when: true
+      register: r_new_bmaas_instance
 
     - name: Restart an existing halted instance before waiting for provisioning
       when: >-
         existing_instance.get('spec', {}).get('run_strategy', '') ==
         'BARE_METAL_INSTANCE_RUN_STRATEGY_HALTED'
-      ansible.builtin.include_tasks: power.yml
-      vars:
-        power_strategy: ALWAYS
+      block:
+        - name: Confirm the halted instance owns the expected host before starting it
+          ansible.builtin.assert:
+            that:
+              - existing_hub.get('spec', {}).get('externalHostID', '') == osac_namespace ~ '/' ~ bmaas_vm_name
+              - existing_hub.get('metadata', {}).get('uid', '') | length > 0
+              - existing_host.get('spec', {}).get('consumerRef', {}).get('name', '') == existing_hub.metadata.uid
+
+        - name: Restore the instance to the documented running state
+          ansible.builtin.include_tasks: power.yml
+          vars:
+            power_strategy: ALWAYS
 
     - name: Wait for Alice's instance to be running
       ansible.builtin.command: >-
@@ -355,8 +367,12 @@
 
     - name: Wait for first boot and verify access before changing power
       ansible.builtin.import_tasks: ssh.yml
+      vars:
+        bmaas_ssh_instance_id: "{{ (r_instance.stdout | from_json).id }}"
+        bmaas_ssh_wait: true
 
-    - name: Exercise power lifecycle and restore running state
+    - name: Exercise the power lifecycle once for a newly created instance
+      when: r_new_bmaas_instance is changed
       block:
         - name: Halt and restart through Alice's public API
           ansible.builtin.include_tasks: power.yml
@@ -369,8 +385,12 @@
           vars:
             power_strategy: ALWAYS
 
-    - name: Verify guest access after restarting
+    - name: Verify guest access after restarting the newly created instance
+      when: r_new_bmaas_instance is changed
       ansible.builtin.import_tasks: ssh.yml
+      vars:
+        bmaas_ssh_instance_id: "{{ (r_instance.stdout | from_json).id }}"
+        bmaas_ssh_wait: true
 
     - name: Read CaaS host after solving
       when: r_caas_before.stdout | length > 0

@@ -2,7 +2,7 @@
 # OSAC healthcheck automation.
 #
 # Healthcheck is read-only and reuses the platform overview validator, which
-# checks the core provisioned services: OSAC namespace pods/CSVs/routes,
+# checks the core provisioned services: OSAC namespace pods/deployments/routes,
 # Keycloak, and Kafka. Full mutating workflow coverage lives in e2e.yml.
 
-- import_playbook: ../runtime-automation/module-05/validate.yml
+- import_playbook: ../runtime-automation/module-06/validate.yml

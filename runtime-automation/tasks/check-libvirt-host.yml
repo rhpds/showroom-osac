@@ -1,0 +1,19 @@
+---
+- name: Check that the lab VM uses the expected MAC and non-Secure-Boot firmware
+  ansible.builtin.shell: |
+    set -euo pipefail
+    sudo ssh {{ bmf | quote }} virsh -c qemu:///system dumpxml {{ lab_vm_name | quote }} |
+      python3 -c '
+    import sys
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(sys.stdin).getroot()
+    loader = root.find("os/loader")
+    if loader is None or loader.text != "/usr/share/edk2/ovmf/OVMF_CODE.fd" or loader.get("secure") == "yes":
+        sys.exit("Expected non-Secure-Boot OVMF firmware")
+    if sys.argv[1] not in [node.get("address") for node in root.findall("devices/interface/mac")]:
+        sys.exit("Unexpected VM MAC address")
+    ' {{ lab_vm_mac | quote }}
+  args:
+    executable: /bin/bash
+  changed_when: false

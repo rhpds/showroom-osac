@@ -19,6 +19,18 @@ OSAC=(osac)
 if [ -n "${CONFIG_PATH}" ]; then
   OSAC+=(--config "${CONFIG_PATH}")
 fi
+
+# whoami only reads the local token. Confirm the same session can reach the
+# API before reusing it, and refresh it if it predates a role assignment.
+if IDENTITY=$("${OSAC[@]}" whoami 2>/dev/null) &&
+   grep -Fxq "Logged in as: ${USERNAME}" <<< "${IDENTITY}" &&
+   { [ -z "${ORGANIZATION}" ] || grep -Fxq "Tenant: ${ORGANIZATION}" <<< "${IDENTITY}"; } &&
+   { [ -z "${OSAC_EXPECTED_ROLE:-}" ] ||
+     sed -n 's/^Roles: //p' <<< "${IDENTITY}" | tr ',' '\n' |
+       sed 's/^ *//' | grep -Fxq "${OSAC_EXPECTED_ROLE}"; } &&
+   "${OSAC[@]}" get projects >/dev/null 2>&1; then
+    exit 0
+fi
 LOGIN_ARGS=(login --insecure --address "${API_URL}" --flow device)
 if [ -n "${ORGANIZATION}" ]; then
   LOGIN_ARGS+=(--scopes "organization:${ORGANIZATION}")

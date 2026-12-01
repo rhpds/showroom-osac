@@ -1,20 +1,6 @@
 ---
-- name: Login as platform administrator
-  ansible.builtin.command:
-    argv:
-      - osac
-      - --config
-      - "{{ config_admin }}"
-      - login
-      - --insecure
-      - --private
-      - --flow=password
-      - --user={{ osac_admin_user }}
-      - --password={{ osac_admin_password }}
-      - --issuer={{ keycloak_url }}/realms/osac
-      - "{{ fulfillment_api_url }}"
-  no_log: true
-  changed_when: false
+- name: Ensure the platform administrator session is usable
+  ansible.builtin.import_tasks: ../tasks/platform-login.yml
 
 - name: Copy device login helper to bastion
   ansible.builtin.copy:

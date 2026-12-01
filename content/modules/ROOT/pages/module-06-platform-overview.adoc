@@ -1,0 +1,255 @@
+= Module 6: Exploring the Red Hat cloud extensions Platform (Optional)
+:source-highlighter: rouge
+:toc: macro
+:toclevels: 1
+
+toc::[]
+
+Explore the web UI, Keycloak, and Kafka, and verify the health of the services that support tenant onboarding and workload provisioning.
+
+You can complete this module with the base lab environment. It is optional and has no dependencies on the tenant or workloads from Modules 1–5. To finish the workshop, go to xref:conclusion.adoc[Conclusion and Next Steps].
+
+== Learning objectives
+
+By the end of this module, you'll be able to:
+
+* Check operator and pod health in the `osac` namespace
+* Find the main resource sections in the Red Hat cloud extensions web UI
+* Examine the Keycloak realm that manages tenant identity
+* Verify Kafka cluster health and inspect its topics and users
+
+== Exercise 1: Check platform components in OpenShift
+
+Start by checking the deployments and endpoints in the platform's `osac` namespace.
+
+. In the *Terminal* tab, log in to OpenShift as the cluster administrator:
++
+[source,role=execute,subs="attributes+"]
+----
+oc login {openshift_api_url} \
+  --username {openshift_cluster_admin_username} \
+  --password {openshift_cluster_admin_password} \
+  --insecure-skip-tls-verify
+----
+
+. Verify your identity and confirm that you're connected to the lab cluster:
++
+[source,role=execute]
+----
+oc whoami
+oc cluster-info
+----
+
+. Check pod status in the `osac` namespace:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get pods -n osac
+----
++
+Running pods should show all containers ready in the `READY` column. Completed jobs can show `Completed`. Investigate pods that stay in `Pending`, `CrashLoopBackOff`, or `Error`.
+
+. Verify that the platform deployments are available:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get deployments -n osac
+----
++
+Confirm that the `AVAILABLE` count matches the desired replica count shown after the slash in `READY`.
+
+. List services in the namespace:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get svc -n osac
+----
+
+. List routes to identify externally reachable endpoints:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get routes -n osac
+----
++
+Look for the `osac-ui` route and any additional routes that the fulfillment stack exposes.
+
+=== Verify
+
+Repeat the pod check before moving on:
+
+[source,role=execute,subs="attributes+"]
+----
+oc get pods -n osac
+----
+
+Confirm that running pods are ready and completed jobs show `Completed`.
+
+== Exercise 2: Explore the Red Hat cloud extensions web UI
+
+Use the web UI to explore the resources that platform and tenant administrators manage.
+
+. Switch to the *Red Hat cloud extensions* tab. If a tenant user is signed in, sign out. Sign in as the platform administrator:
++
+.Admin username
+[source,role=copy,subs="attributes+"]
+----
+{osac_admin_user}
+----
++
+.Admin password
+[source,role=copy,subs="attributes+"]
+----
+{osac_admin_password}
+----
+
+. Explore these sections in the web UI:
++
+* menu:Administration[Tenants] lists provisioned tenants. Look for the built-in `shared` and `system` tenants, and `sai-corp` if you completed Module 1.
+* *Catalog* lists published catalog items, including those you created in Modules 2–4.
+* *Projects* lists the projects you can access, including the tenant project you created in Module 1.
+* *Infrastructure* lists storage, instance types, external IP pools, bare-metal instance types, and disk images.
+* *Networking* lists virtual networks and security groups.
+* *Secrets* lists the secrets available to your current identity.
+
+== Exercise 3: Examine the Keycloak realm configuration
+
+The platform's `osac` realm supports tenant authentication and federated sign-in. Review the realm's configuration and verify that Keycloak serves it.
+
+. In the *Terminal* tab, confirm that the Keycloak pods are ready:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get pods -n keycloak
+----
+
+. Check the Keycloak deployment details:
++
+[source,role=execute,subs="attributes+"]
+----
+oc describe deployment keycloak-service -n keycloak | grep -E "(Replicas|Image|Ready)"
+----
+
+. Open the {osac_keycloak_url}[Keycloak admin console^].
+. Sign in as the Keycloak administrator:
++
+.Admin username
+[source,role=copy,subs="attributes+"]
+----
+{osac_keycloak_admin_user}
+----
++
+.Admin password
+[source,role=copy,subs="attributes+"]
+----
+{osac_keycloak_admin_password}
+----
++
+[TIP]
+====
+You may see the following warning when logging in:
+
+`Your login attempt timed out. Login will start from the beginning.`
+
+If the session has timed out, sign in again.
+====
+
+. In the Keycloak admin console, open the `osac` realm:
+.. Click the realm selector in the top-left corner.
+.. Select *osac*.
+.. Open menu:Configuration[Realm Settings] and review the session timeouts and token lifetimes.
+
+. In the *Terminal* tab, check the Keycloak service endpoints:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get endpoints keycloak -n keycloak
+----
+
+. List the Keycloak ConfigMaps used for realm configuration:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get configmaps -n keycloak | grep keycloak
+----
+
+. Verify that Keycloak serves the `osac` realm:
++
+[source,role=execute,subs="attributes+"]
+----
+curl -sk {osac_keycloak_url}/realms/osac | python3 -c "import sys,json; d=json.load(sys.stdin); print('Realm:', d.get('realm'), '| Public Key available:', bool(d.get('public_key')))"
+----
++
+.Sample output
+----
+Realm: osac | Public Key available: True
+----
+
+== Exercise 4: Inspect the Kafka cluster
+
+The fulfillment service and the operator use Kafka to exchange platform events, including catalog requests and workload updates. Verify the Kafka cluster's health and review the topics and users that support these workflows.
+
+. List Kafka resources in the `osac-kafka` namespace:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get kafka -n osac-kafka
+----
+
+. Describe the Kafka custom resource to review its configuration:
++
+[source,role=execute,subs="attributes+"]
+----
+oc describe kafka -n osac-kafka
+----
++
+Check the `Status` section for readiness conditions and errors.
+
+. Check the Kafka broker pods:
++
+[source,role=execute,subs=attributes ]
+----
+oc get pods -n osac-kafka -l strimzi.io/kind=Kafka
+----
++
+Look for at least one broker pod in the `Running` state.
+
+. List the Kafka topics that Red Hat cloud extensions has created:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get kafkatopics -n osac-kafka
+----
++
+Topics with the `osac-` prefix carry platform events, including catalog requests from Modules 2–4.
+
+. List the `KafkaUser` resources for service-to-service communication:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get kafkausers -n osac-kafka
+----
+
+. Review the Kafka cluster status conditions:
++
+[source,role=execute,subs="attributes+"]
+----
+oc get kafka -n osac-kafka -o jsonpath='{.items[0].status.conditions}' | jq
+----
++
+Look for a condition with `"type": "Ready"` and `"status": "True"`.
+
+== Learning outcomes checkpoint
+
+Confirm that you can answer these questions:
+
+* Which namespace contains the Red Hat cloud extensions operator?
+* Which Keycloak realm governs Red Hat cloud extensions tenant identities?
+* What types of events does Kafka carry in the Red Hat cloud extensions platform?
+
+
+== Module summary
+
+You checked the status of the platform components in OpenShift, explored the web UI, verified the Keycloak realm, and inspected Kafka readiness, topics, and users.
+
+Continue to xref:conclusion.adoc[Conclusion and Next Steps].

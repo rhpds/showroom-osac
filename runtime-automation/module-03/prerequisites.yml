@@ -1,0 +1,47 @@
+---
+- name: Check the lab Sushy Redfish endpoint
+  ansible.builtin.uri:
+    url: "http://{{ bmf }}:8000/redfish/v1/Systems"
+    timeout: 10
+    status_code: 200
+  register: r_caas_sushy
+  failed_when: false
+
+- name: Check the Metal3 inventory type and namespace
+  no_log: true
+  ansible.builtin.shell: |
+    set -euo pipefail
+    inventory=$(oc get secret osac-inventory-config -n {{ osac_namespace | quote }} -o json |
+      jq -er '.data["inventory.yaml"]' | base64 -d)
+    grep -Eq '^[[:space:]]*type:[[:space:]]*"?metal3"?[[:space:]]*$' <<< "$inventory"
+    grep -Eq {{ ('^[[:space:]]*namespace:[[:space:]]*"?'
+                   ~ (osac_namespace | regex_escape) ~ '"?[[:space:]]*$') | quote }} <<< "$inventory"
+  args:
+    executable: /bin/bash
+  register: r_caas_inventory
+  changed_when: false
+  failed_when: false
+
+- name: Check that the lab network class has the fabric and Kubernetes managers
+  ansible.builtin.shell: |
+    set -euo pipefail
+    vnet=$(osac --config {{ config_alice | quote }} get virtualnetwork default -o json)
+    network_class=$(jq -er '
+      select(.metadata.name == "default")
+      | .spec.network_class
+      | if type == "object" then .id // .name else . end
+      | if . == null or . == "" then "netris" else . end
+    ' <<< "$vnet") || { echo 'Could not read the default virtual network' >&2; exit 1; }
+    class=$(osac --config {{ config_admin | quote }} get networkclass "$network_class" -o json) ||
+      { echo "Could not read network class $network_class" >&2; exit 1; }
+    jq -er --arg ref "$network_class" '
+      select(.id == $ref or .metadata.name == $ref)
+      | "Network class \(.metadata.name): fabric=\(.fabric_manager // "<unset>"), Kubernetes=\(.k8s_manager // "<unset>")"
+    ' <<< "$class" || { echo "Network class $network_class was not found" >&2; exit 1; }
+    jq -e '.fabric_manager == "netris" and .k8s_manager == "cudn_evpn"' <<< "$class" >/dev/null ||
+      { echo 'Expected fabric=netris and Kubernetes=cudn_evpn' >&2; exit 1; }
+  args:
+    executable: /bin/bash
+  register: r_caas_network_class
+  changed_when: false
+  failed_when: false

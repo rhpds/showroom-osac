@@ -178,12 +178,8 @@
     # -------------------------------------------------------
     # Check 9 — OSAC RoleBinding tenant-admin for alice is in state READY
     # -------------------------------------------------------
-    - name: Check OSAC RoleBinding tenant-admin for alice
-      ansible.builtin.shell: >-
-        osac --config "{{ config_admin }}" get rolebinding --tenant {{ tenant_name }} -o json
-      register: r_rb_status
-      changed_when: false
-      ignore_errors: true
+    - name: Read and match Alice's tenant administrator role binding
+      ansible.builtin.import_tasks: rolebinding.yml
 
     # -------------------------------------------------------
     # Pre-flight — Login as break-glass to check tenant secret
@@ -204,6 +200,7 @@
     # Check 8 — OSAC secret idp-client-secret exists in sai-corp
     # -------------------------------------------------------
     - name: Check OSAC secret idp-client-secret exists
+      no_log: true
       ansible.builtin.shell: >-
         osac --config "{{ config_breakglass }}" get secret idp-client-secret -o json
       register: r_secret_check
@@ -236,6 +233,13 @@
     # -------------------------------------------------------
     # Check 11 — OSAC ProjectMembership bob-viewer exists with VIEWER role
     # -------------------------------------------------------
+    - name: Read Bob's OSAC user identity
+      ansible.builtin.command: >-
+        osac --config {{ config_admin | quote }} get user {{ tenant_user | quote }} -o json
+      register: r_bob_osac
+      changed_when: false
+      failed_when: false
+
     - name: Check OSAC ProjectMembership bob-viewer
       ansible.builtin.shell: >-
         osac --config "{{ config_alice }}" get projectmembership bob-viewer -o json
@@ -256,6 +260,13 @@
       changed_when: false
       ignore_errors: true
 
+    - name: Check that Bob can see his assigned project
+      ansible.builtin.command: >-
+        osac --config {{ config_bob | quote }} get project {{ project_name | quote }} -o json
+      register: r_bob_project
+      changed_when: false
+      failed_when: false
+
     # -------------------------------------------------------
     # Check 12 — Bob cannot administer the tenant (PermissionDenied enforced)
     #
@@ -275,6 +286,22 @@
     # -------------------------------------------------------
     # Build results
     # -------------------------------------------------------
+    - name: Normalize project, membership, and user lookups
+      vars:
+        result: "{{ (item.result.stdout | from_json) if item.result.rc | default(1) == 0 else {} }}"
+      ansible.builtin.set_fact:
+        tenant_validation_objects: >-
+          {{ tenant_validation_objects | default({}) | combine({
+               item.key: result if result is mapping else result | first | default({})
+             }) }}
+      loop:
+        - {key: project, result: "{{ r_proj_status }}"}
+        - {key: membership, result: "{{ r_pm_status }}"}
+        - {key: bob, result: "{{ r_bob_osac }}"}
+        - {key: bob_project, result: "{{ r_bob_project }}"}
+      loop_control:
+        label: "{{ item.key }}"
+
     - name: Build task results
       ansible.builtin.set_fact:
         _task1_ok: >-
@@ -310,19 +337,37 @@
           {{ not (r_secret_check.failed | default(true)) and
              r_secret_check.rc | default(1) == 0 }}
         _task9_ok: >-
-          {{ not (r_rb_status.failed | default(true)) and
-             'ROLE_BINDING_STATE_READY' in (r_rb_status.stdout | default('')) and
-             'tenant-admin' in (r_rb_status.stdout | default('')) }}
+          {{ alice_admin_bindings | selectattr('status.state', 'defined') |
+             selectattr('status.state', 'equalto', 'ROLE_BINDING_STATE_READY') | list | length > 0 }}
         _task10_ok: >-
-          {{ not (r_proj_status.failed | default(true)) and
-             'ACTIVE' in (r_proj_status.stdout | default('')) }}
+          {{ project.get('metadata', {}).get('name', '') == project_name and
+             project.get('metadata', {}).get('tenant', '') == tenant_name and
+             project.get('status', {}).get('state', '') in ['ACTIVE', 'PROJECT_STATE_ACTIVE'] }}
         _task11_ok: >-
-          {{ not (r_pm_status.failed | default(true)) and
-             r_pm_status.rc | default(1) == 0 and
-             'PROJECT_MEMBERSHIP_ROLE_VIEWER' in (r_pm_status.stdout | default('')) }}
+          {{ membership.get('metadata', {}).get('name', '') == 'bob-viewer' and
+             membership.get('metadata', {}).get('tenant', '') == tenant_name and
+             membership_project | length > 0 and membership_project in [project_name, project.get('id', '')] and
+             membership_spec.get('role', '') == 'PROJECT_MEMBERSHIP_ROLE_VIEWER' and
+             (tenant_user in membership_users | map(attribute='name', default='') | list or
+              (bob_id | length > 0 and bob_id in membership_users | map(attribute='id', default='') | list)) }}
         _task12_ok: >-
-          {{ 'PermissionDenied' in (r_bob_rbac.stderr | default('')) or
-             'PermissionDenied' in (r_bob_rbac.stdout | default('')) }}
+          {{ r_bob_rbac.rc | default(0) != 0 and
+             'PermissionDenied' in ((r_bob_rbac.stderr | default('')) ~ (r_bob_rbac.stdout | default(''))) }}
+        _task13_ok: >-
+          {{ tenant_validation_objects.bob_project.get('metadata', {}).get('name', '') == project_name and
+             tenant_validation_objects.bob_project.get('metadata', {}).get('tenant', '') == tenant_name and
+             project.get('id', '') | length > 0 and
+             tenant_validation_objects.bob_project.get('id', '') == project.get('id', '') }}
+      vars:
+        project: "{{ tenant_validation_objects.project }}"
+        membership: "{{ tenant_validation_objects.membership }}"
+        membership_spec: "{{ membership.get('spec', {}) }}"
+        membership_users: "{{ membership_spec.get('users', []) }}"
+        membership_project_ref: "{{ membership.get('metadata', {}).get('project', '') }}"
+        membership_project: >-
+          {{ membership_project_ref.get('name', membership_project_ref.get('id', ''))
+             if membership_project_ref is mapping else membership_project_ref }}
+        bob_id: "{{ tenant_validation_objects.bob.get('id', '') }}"
 
     - name: Validate all tasks
       delegate_to: localhost
@@ -330,7 +375,7 @@
         check: >-
           {{ _task1_ok and _task2_ok and _task3_ok and _task4_ok and
              _task5_ok and _task6_ok and _task7_ok and _task8_ok and
-             _task9_ok and _task10_ok and _task11_ok and _task12_ok }}
+             _task9_ok and _task10_ok and _task11_ok and _task12_ok and _task13_ok }}
         pass_msg: |
           ✅ Task 1: Namespace sai-corp is Active on the cluster
           ✅ Task 2: Keycloak realm sai-corp-idp exists and is enabled
@@ -344,6 +389,7 @@
           ✅ Task 10: Project sai-corp-default-project is ACTIVE in sai-corp tenant
           ✅ Task 11: ProjectMembership bob-viewer exists with VIEWER role for bob
           ✅ Task 12: Tenant boundary confirmed — bob cannot list tenant users
+          ✅ Task 13: Bob can see the project assigned to him
         error_msg: |
           {{ '✅' if _task1_ok else '❌' }} Task 1: Namespace sai-corp Active — {{ 'ok' if _task1_ok else 'FAILED — complete Exercise 1 to create the sai-corp tenant' }}
           {{ '✅' if _task2_ok else '❌' }} Task 2: KC realm sai-corp-idp — {{ 'ok' if _task2_ok else 'FAILED — create and enable the sai-corp-idp realm (Exercise 2)' }}
@@ -357,6 +403,7 @@
           {{ '✅' if _task10_ok else '❌' }} Task 10: Project sai-corp-default-project ACTIVE — {{ 'ok' if _task10_ok else 'FAILED — create the sai-corp-default-project project in sai-corp as alice (Exercise 4)' }}
           {{ '✅' if _task11_ok else '❌' }} Task 11: ProjectMembership bob-viewer — {{ 'ok' if _task11_ok else 'FAILED — create the bob-viewer ProjectMembership with VIEWER role as alice (Exercise 4)' }}
           {{ '✅' if _task12_ok else '❌' }} Task 12: Tenant boundary for bob — {{ 'ok' if _task12_ok else 'FAILED — bob should receive PermissionDenied on get users; verify he has no tenant-admin RoleBinding' }}
+          {{ '✅' if _task13_ok else '❌' }} Task 13: Bob sees his assigned project — {{ 'ok' if _task13_ok else 'FAILED — check the ProjectMembership and Bob’s session' }}
       register: r_validate
       ignore_errors: true
 

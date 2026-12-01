@@ -4,29 +4,25 @@ Showroom's Nookbag QA buttons run these playbooks from the repository root.
 
 ## `healthcheck.yml`
 
-Read-only provisioned-environment healthcheck. It always imports the optional
-Module 05 platform exploration validator, which checks the core OSAC platform
-services without changing the cluster.
+Read-only provisioned-environment healthcheck. It runs the Module 6
+platform validator for deployment and pod readiness, Keycloak, and Kafka.
 
 ## `e2e.yml`
 
-Core end-to-end automation. It solves and validates each required module in
-order: Module 1 (tenant onboarding), Module 2 (VMaaS), Module 3 (CaaS), and
-Module 4 (BMaaS).
+The core end-to-end run follows the workshop order:
 
-1. `runtime-automation/module-01/solve.yml`
-2. `runtime-automation/module-01/validate.yml`
-3. `runtime-automation/module-02/solve.yml`
-4. `runtime-automation/module-02/validate.yml`
-5. `runtime-automation/module-03/solve.yml`
-6. `runtime-automation/module-03/validate.yml`
-7. `runtime-automation/module-04/solve.yml`
-8. `runtime-automation/module-04/validate.yml`
+1. Solve and validate Module 1 (tenant onboarding).
+2. Solve and validate Module 2 (VMaaS), then run the tenant and platform
+   permission probes. The probes use unique temporary resources and clean
+   up after themselves.
+3. Solve and validate Module 3 (CaaS).
+4. Solve and validate Module 4 (BMaaS).
+5. Validate Module 5 (metering), including events filtered by the VM's
+   resource ID. Module 5 has no provisioning step.
 
-Module 5 (platform exploration) is fully optional and skipped by default.
-Pass `-e run_optional_exploration=true` to append its solve placeholder and
-read-only validator after the core modules. The standalone healthcheck always
-runs the platform validator, independently of this flag.
+Pass `-e run_optional_exploration=true` to append Module 6 (platform
+exploration). The standalone healthcheck runs its validator independently
+of this flag.
 
 Run manually with:
 
@@ -67,9 +63,10 @@ provisioned Metal3/BMF network; a Module 3 cluster is not required.
 It detects whether the deployed CLI requires a registered `ssh-public-key`
 Secret or accepts legacy inline public key text, and registers Alice's key
 when required.
-For RHCOS it also passes explicit Ignition user data for the `core` account;
-the template's SSH-key metadata alone does not configure guest login. The
-solver verifies SSH before the power cycle and again after the restart.
+For RHCOS it passes explicit Ignition user data for the `core` account.
+On a new order, the solver verifies SSH before and after the power cycle.
+A rerun checks an already-running instance without cycling its power. If a
+previous run left the instance halted, Solve restores it to running.
 
 The default validator checks the running state. After the optional manual
 release exercise, check the released state with:

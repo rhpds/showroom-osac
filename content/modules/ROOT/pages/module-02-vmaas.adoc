@@ -6,34 +6,26 @@
 toc::[]
 
 [WARNING]
-.Module 1 must be completed first
+.Complete Module 1 first
 ====
-You *must* complete xref:module-01-tenant-management.adoc[Module 1: Tenant Onboarding and Identity Management] before you start this module.
-
-This module uses the `sai-corp` tenant and the users Alice and Bob that you created in Module 1. Without them, the exercises in this module fail.
-
-If you skipped Module 1, go back and either complete its exercises or click the *Solve* button at the end of that module.
+This module uses the `sai-corp` tenant and the users Alice and Bob from xref:module-01-tenant-management.adoc[Module 1: Tenant Onboarding and Identity Management]. Complete that module or use its *Solve* button before continuing.
 ====
 
-SAI Corp's tenant is onboarded, users are federated, and role-based access control is enforced. But SAI Corp's teams still cannot do anything with the platform — they need compute. Specifically, they need virtual machines they can provision on demand without filing a ticket.
-
-In this module, you close that gap. As the Sovereign Cloud Corp platform administrator, you review the storage the platform already provisioned, then create the disk images, instance types, and catalog items that make self-service VM provisioning possible. Then Alice, SAI Corp's tenant administrator, deploys a virtual machine from the catalog. Finally, you verify the boundary between the tenant and the platform: Bob can see the VM in his project, but he cannot publish catalog items or define instance types — the menu stays under platform control.
+SAI Corp needs virtual machines that its teams can provision on demand. As the platform administrator, you'll review the storage configuration and publish a VM catalog item. As Alice, you'll order a VM from that catalog. As Bob, you'll verify that his access is limited to viewing workloads in his project.
 
 == Learning objectives
 
 By the end of this module, you'll be able to:
 
 * Identify the storage backend, storage tier, and per-tenant storage classes that the platform provisions
-* Create disk images and instance types as platform-level building blocks
-* Author and publish a `ComputeInstanceCatalogItem` referencing a VM template
+* Create a disk image and an instance type
+* Publish a `ComputeInstanceCatalogItem` that references a VM template
 * Deploy a virtual machine from the catalog as a tenant administrator
-* Verify that tenant users can consume the catalog but cannot change what the platform offers
+* Verify that a project viewer can see project workloads and that publishing catalog items requires platform administrator access
 
 == Exercise 1: Review the platform storage configuration
 
-Before any tenant can deploy a virtual machine, the platform needs a storage tier. The VM creation workflow in Red Hat cloud extensions requests a tier *by name* when it provisions a boot disk.
-
-You do not have to build that tier. Red Hat cloud extensions configures its storage when the platform is deployed, and it creates a dedicated Kubernetes storage class for every tenant you onboard — including one for `sai-corp`, created the moment you created the tenant in Module 1. In this exercise you inspect what already exists, so you recognize the pieces when Alice orders a VM against them in Exercise 4.
+Red Hat cloud extensions uses a named storage tier to provision a VM's boot disk. The lab already has a storage tier and creates a dedicated Kubernetes storage class for each tenant. Review how these resources fit together before Alice orders a VM in Exercise 4.
 
 === Steps
 
@@ -58,14 +50,14 @@ osac-shared-local                                     topolvm.io                
 osac-system-local                                     topolvm.io                              Delete          WaitForFirstConsumer   false                  12h
 ----
 +
-The classes that matter here are the three with the `osac-` prefix. Red Hat cloud extensions creates one per tenant, named `osac-<tenant>-<tier>`:
+Red Hat cloud extensions names its storage classes using the pattern `osac-<tenant>-<tier>`:
 +
 * `osac-shared-local` and `osac-system-local` were created with the platform, for the built-in `shared` and `system` tenants.
-* `osac-sai-corp-local` was created automatically when you created the `sai-corp` tenant in Module 1 — you never asked for it.
+* `osac-sai-corp-local` was created automatically with the `sai-corp` tenant in Module 1.
 +
-All three use the `topolvm.io` provisioner, the same LVM storage that backs the cluster default `lvms-vg1`. The `ocs-external-storagecluster-*` classes belong to this cluster's external Ceph storage and are not used by Red Hat cloud extensions.
+All three use the `topolvm.io` provisioner, which also backs the cluster's default `lvms-vg1` storage class. This cluster's external Ceph storage uses the `ocs-external-storagecluster-*` classes.
 
-. As the platform administrator, show the storage backend the platform draws from:
+. As the platform administrator, list the storage backends:
 +
 [source,role=execute]
 ----
@@ -78,9 +70,9 @@ ID                                    DELETING  NAME
 01a1acda-b314-7844-8ff6-e17341110f18  -         local
 ----
 +
-A *storage backend* is the physical storage the platform can hand out — here a single LVMS backend named `local`. The UUID in your environment differs.
+A storage backend provides the underlying storage. This lab uses an LVM Storage backend named `local`. Its UUID varies by environment.
 
-. Show the storage tiers published on top of that backend:
+. List the storage tiers that use the backend:
 +
 [source,role=execute]
 ----
@@ -93,21 +85,21 @@ ID     NAME   DESCRIPTION  PROTOCOL  STATE
 local  local  -            BLOCK     ACTIVE
 ----
 +
-A *storage tier* is the service-level name a tenant orders against: `local`, block protocol, `ACTIVE`. This is the name Alice passes to `--boot-disk-storage-tier` in Exercise 4, and it is what ties her VM's boot disk to the `osac-sai-corp-local` storage class.
+A storage tier is a named storage offering. The `local` tier uses block storage and should be `ACTIVE`. In Exercise 4, Alice selects this tier with `--boot-disk-storage-tier`, which maps her VM's boot disk to `osac-sai-corp-local`.
 +
 [NOTE]
 ====
-`get storagebackend` and `get storagetier` are platform-administrator operations on the internal fulfillment API. They work here because `$HOME/admin` logged in with `--private` in Module 1.
+Listing storage backends and tiers requires platform administrator access to the internal fulfillment API. The `$HOME/admin` configuration uses the private API because you signed in with `--private` in Module 1.
 ====
 +
 [HINT]
 ====
-You can see the same information in the Red Hat cloud extensions UI. As a *platform administrator*, navigate to *Infrastructure → Storage Tiers* and confirm that the `local` tier is listed with a green status of `Active`.
+To check the tier in the web UI, sign in as a platform administrator and navigate to menu:Infrastructure[Storage Tiers]. Confirm that the `local` tier shows `Active`.
 ====
 
-== Exercise 2: Publish VM building blocks to the catalog
+== Exercise 2: Publish a VM catalog item
 
-A tenant cannot deploy a virtual machine without three platform-level resources: a *disk image* (the OS source), an *instance type* (CPU and memory sizing), and a *catalog item* (the self-service template that ties them together). In this exercise, you create all three as the platform administrator.
+As the platform administrator, create a disk image for the operating system, an instance type for CPU and memory sizing, and a catalog item that references the provisioning template.
 
 === Steps
 
@@ -135,7 +127,7 @@ NAME    DELETING  SOURCE_REF                            GUEST_OS_FAMILY  ARCHITE
 fedora  -         quay.io/containerdisks/fedora:latest  LINUX            AMD64         AVAILABLE  shared
 ----
 
-. Create an instance type that defines the VM sizing — 1 vCPU and 2 GiB RAM:
+. Create an instance type with 1 vCPU and 2 GiB of RAM:
 +
 [source,role=execute]
 ----
@@ -161,7 +153,7 @@ NAME       DELETING  VCPUS  MEMORY  GPUS  GPU NAME  STATE   DESCRIPTION
 small-1-2  -         1      2       0     -         ACTIVE  Small - 1 vCPU, 2 GiB RAM
 ----
 
-. Create the catalog item definition file. The catalog item references the `ocp_virt_vm` template, which tells the platform to provision an OpenShift Virtualization VM. All VM parameters (disk image, instance type, boot disk size, etc.) are passed as CLI flags when creating the compute instance:
+. Define the catalog item using the `ocp_virt_vm` template, which provisions an OpenShift Virtualization VM. When you order a VM, you'll specify the disk image, instance type, and boot disk size with CLI flags:
 +
 [source,role=execute]
 ----
@@ -205,15 +197,15 @@ TENANT  DELETING  PROJECT  ID                                    NAME           
 shared  -         -        01a10b45-4a45-7590-8fec-06578ace00e9  standard-linux-vm  Standard Linux VM  true
 ----
 +
-Confirm the catalog item shows *true* in the *published* column.
+Confirm that the catalog item shows `true` in the published column.
 
 == Exercise 3: Verify tenant networking
 
-When a tenant is created, Red Hat cloud extensions automatically provisions a default virtual network, subnet, and security group. These resources provide the network foundation for virtual machines. In this exercise, Alice logs in and verifies that the networking resources are ready before deploying a VM.
+When you create a tenant, the platform provisions a default virtual network, subnet, and security group. As Alice, verify these resources before ordering a VM.
 
 === Steps
 
-. As Alice (the tenant administrator), verify the auto-provisioned networking resources are ready:
+. As Alice, list the tenant's virtual networks, subnets, and security groups:
 +
 [source,role=execute]
 ----
@@ -248,7 +240,7 @@ TENANT    DELETING  PROJECT  ID                                    NAME     VIRT
 sai-corp  -         -        01a13050-e852-7063-930b-92257b008611  default  default          0              1             READY
 ----
 +
-All three resources should show `READY` status. The typical default CIDR is `10.200.0.0/16` for the virtual network and `10.200.0.0/20` for the subnet.
+All three resources should show `READY`. In this lab, the virtual network typically uses `10.200.0.0/16` and the subnet uses `10.200.0.0/20`.
 
 . Save the subnet and security group IDs for VM creation:
 +
@@ -261,15 +253,15 @@ echo "SUBNET_ID=${SUBNET_ID}"
 echo "SG_ID=${SG_ID}"
 ----
 +
-Both values must be UUIDs. If either shows `null`, the networking resources have not finished provisioning — wait a moment and retry.
+Both commands should return UUIDs. If either returns `null`, wait for the networking resources to finish provisioning and retry.
 
 == Exercise 4: Deploy a virtual machine
 
-Everything is in place: storage, disk image, instance type, catalog item, and tenant networking. In this exercise, Alice deploys a virtual machine from the catalog and verifies it reaches `RUNNING` state with an IP address on the tenant subnet.
+As Alice, order a virtual machine from the catalog and verify that it reaches `RUNNING` with an IP address.
 
 === Steps
 
-. Retrieve the IDs this exercise uses: the `standard-linux-vm` catalog item, and the tenant's default subnet and security group from Exercise 3:
+. Retrieve the IDs of the `standard-linux-vm` catalog item and the default subnet and security group you verified in Exercise 3:
 +
 [source,role=execute]
 ----
@@ -282,7 +274,7 @@ echo "SUBNET_ID=${SUBNET_ID}"
 echo "SG_ID=${SG_ID}"
 ----
 
-. Create a virtual machine from the catalog. The `--user-data` flag passes cloud-init configuration that sets up a guest login account:
+. Create a virtual machine from the catalog. The `--user-data` flag passes a cloud-init configuration that creates a guest user account:
 +
 [source,role=execute,subs="attributes+"]
 ----
@@ -308,7 +300,7 @@ ssh_pwauth: true'
 Created compute instance '01a0d377-5991-7e0e-8b3a-5135683208ec'.
 ----
 
-. The boot disk is imported into a DataVolume in the tenant's `sai-corp` namespace. Watch it until it reaches `Succeeded`:
+. Watch the DataVolume in the `sai-corp` namespace as the platform imports the boot disk:
 +
 [source,role=execute]
 ----
@@ -331,7 +323,7 @@ TENANT    NAME       STATE    ADDRESS      ...
 sai-corp  portal-vm  RUNNING  10.200.0.x   ...
 ----
 +
-Repeat the command until the state shows `RUNNING` and an IP address appears in the tenant subnet range (e.g., `10.200.x.x`).
+Repeat the command until the VM shows `RUNNING` and has an IP address. With tenant networking, the address is in the tenant subnet, such as `10.200.x.x`. If the lab template uses KubeVirt's masqueraded pod network, the address is in the OpenShift pod network.
 
 . Verify the underlying KubeVirt resources on the OpenShift cluster:
 +
@@ -342,7 +334,7 @@ oc get vm,vmi -A --no-headers
 +
 The `VirtualMachine` and `VirtualMachineInstance` objects should show `Running`.
 
-. Access the VM serial console (you may need to press kbd:[Enter] to see the login prompt):
+. Open the VM serial console. If the sign-in prompt is missing, press kbd:[Enter]:
 +
 [source,role=execute]
 ----
@@ -352,7 +344,7 @@ osac --config $HOME/alice \
 +
 Log in with username `fedora-admin` and password `{osac_user_password}`.
 
-. Verify that Fedora has been deployed:
+. Confirm that the VM is running Fedora:
 +
 [source,role=execute]
 ----
@@ -371,22 +363,15 @@ PRETTY_NAME="Fedora Linux 45 (Cloud Edition)"
 ...
 ----
 
-. Disconnect from the VM by typing `exit` and then press kbd:[Ctrl+\]] to disconnect from the console.
+. Type `exit` to sign out of the VM, then press kbd:[Ctrl+\]] to disconnect from the console.
 
-== Exercise 5: Verify the platform and tenant boundary
+== Exercise 5: Verify project and platform permissions
 
-Everything you built in Exercise 2 — the disk image, the instance type, the catalog item — you built as the *platform administrator*, on top of the storage the platform provisions. Alice then consumed those building blocks to deploy a VM, as *tenant administrator*. That split is not a convention; the platform enforces it.
-
-In this exercise, Bob demonstrates the boundary from the far side. He is a member of `sai-corp-default-project`, so he can see the workloads in it. What he cannot do is change what the platform offers.
-
-[NOTE]
-====
-Bob's ProjectMembership gives him authority *inside* his project. The boundary worth testing here is not what a member can do to their own workloads, but the one between the tenant and the platform: a tenant consumes the catalog, it does not get to publish to it.
-====
+Use Bob's account to verify that a project viewer can see the VM in `sai-corp-default-project`. Then check that publishing catalog items and defining instance types require platform administrator access.
 
 === Steps
 
-. Remind yourself of Bob's identity — note that `tenant-admin` does not appear in the roles:
+. Confirm Bob's identity and check his roles:
 +
 [source,role=execute]
 ----
@@ -400,7 +385,7 @@ Tenant: sai-corp
 Roles: offline_access, uma_authorization, default-roles-my realm
 ----
 
-. Bob can see the VM in his project:
+. List the VMs Bob can view:
 +
 [source,role=execute]
 ----
@@ -414,9 +399,9 @@ TENANT    NAME       STATE    ADDRESS      ...
 sai-corp  portal-vm  RUNNING  10.200.0.x   ...
 ----
 +
-Bob can see Alice's VM — his project membership covers the workloads in `sai-corp-default-project`.
+Confirm that Alice's VM appears in the output.
 
-. Bob cannot administer the tenant. Listing users requires a tenant-admin RoleBinding, which only Alice has:
+. Try to list tenant users as Bob. This operation requires a tenant administrator RoleBinding:
 +
 [source,role=execute]
 ----
@@ -428,7 +413,7 @@ osac --config $HOME/bob get users
 Error: rpc error: code = PermissionDenied desc = permission denied
 ----
 
-. Bob cannot publish to the catalog. A tenant consumes catalog items; only the platform administrator creates them:
+. Try to publish a catalog item as Bob. Publishing requires platform administrator access:
 +
 [source,role=execute]
 ----
@@ -452,7 +437,7 @@ osac --config $HOME/bob create -f ${HOME}/yaml/bob-catalog-item.yaml
 Error: rpc error: code = PermissionDenied desc = permission denied
 ----
 
-. Bob cannot create platform building blocks either. Instance types define what sizes the whole platform offers:
+. Try to create an instance type as Bob. This operation also requires platform administrator access:
 +
 [source,role=execute]
 ----
@@ -467,23 +452,21 @@ osac --config $HOME/bob \
 ----
 Error: rpc error: code = PermissionDenied desc = permission denied
 ----
-+
-This is the separation that makes self-service safe. Tenants deploy as much as their quota allows, but the menu they deploy from stays under platform control — a tenant user cannot invent a 64-vCPU instance type for themselves.
 
 == Learning outcomes checkpoint
 
 Review what you completed in this module:
 
-* [x] Reviewed the platform storage: the `local` backend and tier, and the `osac-sai-corp-local` storage class the platform created with the tenant
+* [x] Reviewed the `local` storage backend and tier and the `osac-sai-corp-local` storage class
 * [x] Created a Fedora disk image and a compute instance type as platform building blocks
 * [x] Authored and published a `ComputeInstanceCatalogItem` referencing the OpenShift Virtualization template
 * [x] Deployed a virtual machine from the catalog as tenant administrator Alice
-* [x] Verified the VM reached `RUNNING` state with an IP address on the tenant subnet
+* [x] Verified the VM reached `RUNNING` state with an IP address on its configured network
 * [x] Confirmed the platform boundary: Bob can see the VM in his project but cannot publish a catalog item or define an instance type
 
 == Solve the module
 
-If you want to skip the exercises, click the *Solve* button below. This publishes the disk image, instance type, and `standard-linux-vm` catalog item, and deploys `portal-vm` as Alice.
+Click *Solve* to publish the disk image, instance type, and `standard-linux-vm` catalog item and deploy `portal-vm` as Alice.
 
 ++++
 <div class="solve-button-placeholder" data-module="module-02"></div>
@@ -497,11 +480,6 @@ If you want to skip the exercises, click the *Solve* button below. This publishe
 
 == Module summary
 
-SAI Corp can now provision virtual machines on demand through the Red Hat cloud extensions catalog. The platform administrator defined the building blocks once — images, sizing, and the catalog template, on top of platform-provisioned storage — and tenant administrators can consume them repeatedly without platform engineering involvement.
+SAI Corp can now order virtual machines using the catalog item the platform administrator published. The `local` tier maps each VM's boot disk to its tenant's storage class. The tenant selects the disk image, instance type, and networking when ordering.
 
-**Key takeaways for Sovereign Cloud Corp:**
-
-* *Storage tiers bridge Kubernetes and the catalog*: The `local` tier links a Kubernetes storage class to the fulfillment workflow. The platform provisions the tier and a per-tenant `osac-<tenant>-local` storage class for you, and the catalog orders boot disks against the tier by name.
-* *Catalog items are self-service templates*: A catalog item references a VM template and makes it available in the service catalog. Tenants specify parameters like disk image, instance type, and networking at ordering time via CLI flags.
-* *RBAC extends to workloads*: The same RoleBinding and ProjectMembership model from Module 1 governs compute instances. A project member sees and works with the workloads in their project; tenant-level and platform-level operations stay out of reach.
-* *Platform admin vs. tenant admin separation*: Storage, images, instance types, and catalog items are platform-level concerns. VM deployment is a tenant-level action. This separation lets platform teams control what is available while tenants control what is deployed.
+Continue to xref:module-03-caas.adoc[Module 3] to publish a catalog item for hosted OpenShift clusters.

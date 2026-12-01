@@ -1,6 +1,15 @@
 ---
 # EDITOR changes the same public API field students edit interactively.
+- name: Read the instance's current run strategy
+  ansible.builtin.command: >-
+    osac --config {{ config_alice | quote }} get baremetalinstance {{ bmaas_instance_name | quote }} -o json
+  register: r_existing_strategy
+  changed_when: false
+
 - name: Set instance run strategy to {{ power_strategy }} as Alice
+  when: >-
+    (r_existing_strategy.stdout | from_json).get('spec', {}).get('run_strategy', '') !=
+    'BARE_METAL_INSTANCE_RUN_STRATEGY_' ~ power_strategy
   ansible.builtin.shell: |
     set -euo pipefail
     editor=$(mktemp)

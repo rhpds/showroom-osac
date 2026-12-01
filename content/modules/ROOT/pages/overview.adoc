@@ -3,102 +3,55 @@
 :toc-placement: preamble
 :icons: font
 
-== Your role and mission
+== Your assignment
 
-You're a Platform Engineer at Sovereign Cloud Corp, a European government services provider. Leadership has tasked your team with deploying a sovereign cloud platform that meets strict EU data sovereignty and regulatory compliance requirements.
+You're a platform engineer at Sovereign Cloud Corp, a European government services provider. The company needs an OpenShift-based cloud platform for agencies whose workloads must stay within their jurisdiction. Each agency needs an isolated environment, auditable access, and a way to request workloads.
 
-The mandate is clear: no workload data leaves the region, all access is audited, and tenants must be fully isolated from one another. Your manager put it this way: "We have government clients who cannot place their workloads on public cloud. We need a sovereign platform that gives them the control and compliance guarantees they require — and we need it running on OpenShift."
-
-*Your assignment*: Operate the pre-deployed Red Hat cloud extensions platform. That means standing up multi-tenant environments, configuring storage, and using the `osac` CLI to provision workloads through a service catalog.
-
-*The objective*: Demonstrate a working sovereign cloud environment where isolated tenants can request and receive compute workloads through an automated service catalog — all running on OpenShift Container Platform.
-
-== Success criteria for your mission
-
-By the end of this workshop, you'll have the hands-on skills to run Red Hat cloud extensions for Sovereign Cloud Corp's government clients:
-
-* Create and manage multi-tenant environments → *provide isolated, compliant workload environments for each client agency*
-* Use the `osac` CLI to create catalog items and deploy workloads → *automate tenant service delivery without manual intervention*
-* Provision virtual machines, hosted OpenShift clusters, and dedicated servers through the service catalog → *deliver VMaaS, CaaS, and BMaaS workloads to tenants on demand*
-* Verify tenant readiness and workload access → *confirm that tenant users can use their provisioned services with the intended permissions*
-
-The core path is *Module 1: Tenant Onboarding*, *Module 2: VMaaS*, *Module 3: CaaS*, and *Module 4: BMaaS*. Start with xref:module-01-tenant-management.adoc[Module 1]; its tenant and users are prerequisites for the workload modules.
-
-*Optional Module 5: Platform Exploration* examines the architecture, Keycloak, Kafka, and platform health. It is fully optional: skip it and go directly to the conclusion whenever you finish the core modules.
-
-*Technical outcome*: You'll operate a real Red Hat cloud extensions deployment — including the osac-operator, fulfillment service, Keycloak, and Kafka — using the same tools and workflows you'd use in production.
-
-*Business benefit*: A proven, repeatable process for onboarding government tenants onto a sovereign cloud platform that satisfies EU data residency and regulatory requirements.
-
-== Target audience
-
-This workshop is designed for:
-
-* Platform Engineers who operate or plan to operate OpenShift-based cloud infrastructure
-* Cloud Architects evaluating sovereign cloud architectures for regulated industries
-* Infrastructure specialists working with multi-tenant Kubernetes environments
-* Anyone responsible for deploying or managing AI or workload platforms on OpenShift
-
-== What you need to succeed
-
-You should have:
-
-* Working knowledge of OpenShift or Kubernetes — you've deployed applications and worked with namespaces before
-* Familiarity with the command line — you're comfortable running CLI commands in a terminal
-* Basic understanding of multi-tenancy concepts — you know what tenant isolation means, even if you haven't configured it before
-* No prior Red Hat cloud extensions experience required — the workshop walks you through each component from the ground up
+You'll operate a pre-deployed Red Hat cloud extensions platform and onboard the first agency, SAI Corp. SAI Corp's employees will sign in through their corporate identity provider. Its tenant administrator, Alice, will order workloads from a service catalog, and its analyst, Bob, will have read-only access to one project.
 
 == Sovereign Cloud Corp's platform challenges
 
-*The situation*: Sovereign Cloud Corp has signed contracts with several European government agencies. Each agency needs dedicated, isolated compute environments for sensitive workloads — and none of them can run on public cloud infrastructure.
+The first tenant environments must be ready this quarter. Sovereign Cloud Corp's existing infrastructure makes that difficult:
 
-*Project timeline*: The first tenant environments must be ready for production workloads within the current quarter. Manual provisioning is not an option at that scale.
+* Shared infrastructure lacks tenant boundaries that the agencies need for isolation.
+* Manual provisioning delays workload requests and limits how quickly the team can onboard new agencies.
+* Agencies use different identity systems, which complicates access management and auditing.
+* Storage that varies from one deployment to the next makes it harder to enforce data locality and retention policies.
 
-*Current challenges* (operational pain points):
+Red Hat cloud extensions brings tenant management, storage, federated identity, and a service catalog together on OpenShift. In this workshop, you'll use those features to demonstrate a repeatable onboarding and provisioning process for SAI Corp.
 
-* *No tenant isolation*: All existing shared infrastructure lacks hard multi-tenant boundaries → creates compliance violations and audit failures for government clients
-* *Manual provisioning*: Each new workload request requires engineering intervention → adds weeks of lead time and limits capacity to onboard new clients
-* *No unified identity layer*: Different agencies use different credential systems → creates access control gaps and makes auditing difficult
-* *Storage complexity*: Persistent workloads need consistent, compliant storage → current ad-hoc storage provisioning doesn't meet regulatory retention requirements
+== Success criteria
 
-*The opportunity*: Red Hat cloud extensions brings together OpenShift multi-tenancy, storage, Keycloak identity management, and a service catalog into a single platform. You've been selected to evaluate and operate it for Sovereign Cloud Corp's initial rollout.
+By the end of the workshop, you will have:
 
-*Technical perspective*: "Red Hat cloud extensions looks like the right foundation — OpenShift gives us the orchestration, and the service catalog means we can onboard new tenants without an engineering ticket for every workload request."
+* Onboarded SAI Corp and verified that tenant administrators and project viewers have the intended permissions
+* Reviewed the storage backend, storage tier, and storage class that the platform provides
+* Published catalog items and used them to provision a virtual machine, a hosted OpenShift cluster, and a dedicated server
+* Verified that the provisioned workloads are ready and accessible
+* Filtered platform metering events by resource ID
 
-== Your vision of success
-
-If Red Hat cloud extensions meets Sovereign Cloud Corp's requirements, here's what the platform delivers:
-
-*Immediate wins* (end of this quarter):
-
-* *Tenant isolation*: Each government agency runs in a dedicated environment → satisfies data sovereignty and cross-tenant data leakage requirements
-* *Automated provisioning*: Workload requests go through the service catalog → cuts provisioning time from weeks to minutes
-* *Full workload catalog*: Tenants can order VMs (VMaaS), hosted OpenShift clusters (CaaS), and dedicated servers (BMaaS) without filing infrastructure tickets
-
-*Strategic benefits* (ongoing):
-
-* *Compliant storage by default*: storage classes enforce retention and locality policies → every tenant gets compliant storage without manual configuration
-* *Centralized identity management*: Keycloak manages all tenant and operator credentials → one audit trail across the entire platform
-* *Scalable onboarding*: The osac CLI and service catalog let the team onboard new tenants and workloads without growing the operations headcount
-
-*Success metric*: A fully operational Red Hat cloud extensions environment where a new tenant can be created, storage configured, and a workload deployed entirely through platform tooling — no manual steps, no compliance gaps.
+Start with xref:module-01-tenant-management.adoc[Module 1] to set up the tenant and users that the workload exercises use. After xref:module-05-metering.adoc[Module 5], continue to xref:module-06-platform-overview.adoc[optional platform exploration] or xref:conclusion.adoc[Conclusion and Next Steps].
 
 == Common questions
 
-*"What does 'sovereign' actually mean for this platform?"*
-→ It means workload data stays within your infrastructure boundary, access is mediated through Keycloak, and nothing runs on external public cloud. Optional Module 5 walks through the architecture and each component's role.
+=== What does sovereignty mean in this scenario?
 
-*"How does multi-tenancy work — are tenants truly isolated?"*
-→ Yes. Each tenant gets dedicated namespaces, storage classes, and network policies. Module 1 shows you how to create a tenant and verify its isolation against the shared and system tenants already in the cluster.
+Sovereign Cloud Corp needs to keep workloads within its infrastructure boundary and manage access through trusted identity providers. This workshop demonstrates tenant onboarding, access control, and workload provisioning on OpenShift. The optional platform exploration shows how the deployed services support those workflows.
 
-*"Do I need to write code to provision workloads, or is there a UI?"*
-→ Both options exist. Module 2 covers the `osac` CLI, which is the primary tool for creating catalog items and deploying workloads. The Red Hat cloud extensions UI at `{osac_ui_url}`^ provides a visual view of what's running.
+=== How does the lab demonstrate tenant isolation?
 
-*"What is CaaS and how does it differ from VMaaS?"*
-→ VMaaS provisions individual virtual machines; CaaS provisions full hosted OpenShift clusters using HyperShift Hosted Control Planes. The tenant experience is the same — order through the catalog — but CaaS delivers a complete Kubernetes environment instead of a single VM. Module 3 covers the full CaaS workflow, including the bare metal agent setup required in RHDP lab environments.
+In Module 1, you'll create a tenant with a dedicated namespace and configure federated sign-in. You'll grant Alice tenant-wide administrative access and Bob read-only access to one project, then check which resources Bob can access.
 
-*"How does BMaaS differ from CaaS?"*
-→ BMaaS installs an operating system on a dedicated host and gives the tenant control over its lifecycle. CaaS uses bare-metal capacity as workers for a hosted OpenShift cluster. Module 4 covers a standalone BMaaS order, SSH access, power management, and release, using separate capacity from Module 3.
+=== When do I use the web UI or the CLI?
 
-*"Where does Kafka fit in?"*
-→ Kafka handles event streaming between the fulfillment service and the osac-operator. When a tenant requests a workload through the catalog, Kafka carries that request to the operator for processing. Optional Module 5 lets you inspect the Kafka resources behind that event flow.
+Use the web UI to create the tenant and configure its identity provider. Use the `osac` CLI to publish catalog items, order workloads, and verify permissions. You can also view resources in the web UI.
+
+=== What does each workload service deliver?
+
+* Virtual Machine as a Service (VMaaS) provisions individual virtual machines through OpenShift Virtualization.
+* Cluster as a Service (CaaS) provisions hosted OpenShift clusters using HyperShift. Module 3 provisions a bare-metal worker for a hosted cluster.
+* Bare Metal as a Service (BMaaS) installs an operating system on a dedicated host and gives the tenant control over its lifecycle. Module 4 covers ordering, SSH access, power management, and release.
+
+=== Where does Kafka fit in?
+
+Kafka carries catalog requests between the fulfillment service and the operator and carries usage events from the metering service to adapters. You can inspect Kafka resources in xref:module-06-platform-overview.adoc[optional Module 6].

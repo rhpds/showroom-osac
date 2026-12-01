@@ -1,0 +1,31 @@
+---
+- name: Check the existing platform administrator session
+  no_log: true
+  ansible.builtin.shell: |
+    set -o pipefail
+    osac --config {{ config_admin | quote }} whoami |
+      grep -Fxq {{ ('Logged in as: ' ~ osac_admin_user) | quote }} &&
+      osac --config {{ config_admin | quote }} get storagetier >/dev/null
+  args:
+    executable: /bin/bash
+  register: r_platform_session
+  changed_when: false
+  failed_when: false
+
+- name: Sign in as platform administrator when needed
+  when: r_platform_session.rc != 0
+  no_log: true
+  ansible.builtin.command:
+    argv:
+      - osac
+      - --config
+      - "{{ config_admin }}"
+      - login
+      - --insecure
+      - --private
+      - --flow=password
+      - --user={{ osac_admin_user }}
+      - --password={{ osac_admin_password }}
+      - --issuer={{ keycloak_url }}/realms/osac
+      - "{{ fulfillment_api_url }}"
+  changed_when: false
