@@ -187,6 +187,7 @@
     // State for solve step tracking
     var currentTask = null;
     var pendingLi   = null;
+    var outcome = null;
 
     var es = new EventSource('/stream/' + moduleName + '/' + stage);
 
@@ -195,15 +196,19 @@
         es.close();
         btn.disabled = false;
         btn.textContent = label;
-        finalize(stage, statusEl, stepList, logEl);
+        finalize(stage, statusEl, stepList, outcome);
         return;
       }
 
       var line = '';
       try { line = JSON.parse(event.data); } catch (x) { line = event.data; }
 
+      var result = stripAnsi(line).trim();
+      if (result === '✓ Completed successfully!') outcome = true;
+      else if (/^✗ Failed \(exit code \d+\)$/.test(result)) outcome = false;
+
       // ── Append to full log ──
-      logEl.textContent += line;
+      logEl.textContent += line + '\n';
       logEl.scrollTop = logEl.scrollHeight;
 
       // ── Update steps live ──
@@ -219,12 +224,12 @@
       btn.disabled = false;
       btn.textContent = label;
       logEl.textContent += '\n❌ Connection closed\n';
-      finalize(stage, statusEl, stepList, logEl);
+      finalize(stage, statusEl, stepList, false);
     };
   }
 
   // ── Live solve parser ─────────────────────────────────────────────────────
-  // Tracks TASK [name] → ok/changed/failed lines and updates step chips live.
+  // Tracks task results, including dynamic task imports.
   // Strips ANSI escape codes before matching (Ansible uses color codes).
 
   function stripAnsi(s) {
@@ -249,7 +254,7 @@
     }
     if (!state.pendingLi) return;
 
-    if (/^ok:\s*\[/.test(clean)) {
+    if (/^(?:ok|included):/.test(clean)) {
       state.pendingLi.className = 'sp-step sp-step-ok';
       state.pendingLi.textContent = state.currentTask;
       setState({ currentTask: null, pendingLi: null });
@@ -316,13 +321,12 @@
 
   // ── Finalize status banner ────────────────────────────────────────────────
 
-  function finalize(stage, statusEl, stepList, logEl) {
-    var hasFail = stepList.querySelector('.sp-step-fail');
-    var hasPending = stepList.querySelector('.sp-step-pending');
-    if (hasPending) { hasPending.className = 'sp-step sp-step-fail'; }
-    hasFail = stepList.querySelector('.sp-step-fail');
-
-    var passed = !hasFail;
+  function finalize(stage, statusEl, stepList, outcome) {
+    var passed = outcome === true;
+    stepList.querySelectorAll('.sp-step-pending').forEach(function (step) {
+      if (passed) step.remove();
+      else step.className = 'sp-step';
+    });
     var text = stage === 'solve'
       ? (passed ? 'Solve completed' : 'Solve failed')
       : (passed ? 'All checks passed' : 'Validation failed');
