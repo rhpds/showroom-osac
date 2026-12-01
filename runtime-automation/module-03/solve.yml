@@ -77,7 +77,11 @@
           - r_caas_watch.stdout == 'true'
           - dns.get('DNS_CLASS', '') == 'dns.noop.dns'
           - dns.get('HOSTED_CLUSTER_BASE_DOMAIN', '') | length > 0
-        fail_msg: Check Sushy, the Metal3 inventory and namespace scope, the network class, and the DNS configuration in Exercises 1–2.
+        fail_msg: >-
+          Check Sushy, the Metal3 inventory and namespace scope, the network class, and DNS in Exercises 1–2.
+          {% if r_caas_network_class.rc != 0 %}
+          Network class check: {{ r_caas_network_class.stdout }} {{ r_caas_network_class.stderr }}
+          {% endif %}
 
     - name: Wait for the Metal3 baremetal operator and its webhook
       ansible.builtin.shell: >-

@@ -113,12 +113,15 @@ DNS=dns.noop.dns
 HOSTED=hosted.cluster-9872p.dyn.redhatworkshops.io
 ----
 
-. Verify the network class used by the tenant's default virtual network. The bare-metal worker controller uses it to create the `BareMetalInstance` and claim a host:
+. Verify the network class used for bare-metal workers. The lab uses the platform's `netris` class if the tenant's default virtual network has no class reference:
 +
 [source,role=execute]
 ----
-osac --config $HOME/alice get virtualnetwork default -o json | jq -r '.spec.network_class'
-osac --config $HOME/admin get networkclass
+NETWORK_CLASS=$(osac --config $HOME/alice get virtualnetwork default -o json | jq -r '
+  .spec.network_class
+  | if type == "object" then .id // .name else . end
+  | if . == null or . == "" then "netris" else . end')
+osac --config $HOME/admin get networkclass "$NETWORK_CLASS"
 ----
 +
 .Sample output
@@ -127,7 +130,7 @@ PROJECT  DELETING  ID                                    NAME    TITLE          
 -        -         01a1acda-6cbd-7591-b990-2244f1e6aea3  netris  OSAC NetworkClass  netris          cudn_evpn
 ----
 +
-Match the network class from the first command to the `ID` or `NAME` column in the second. That row should show `netris` in `FABRIC-MANAGER` and `cudn_evpn` in `K8S-MANAGER`. Ask your instructor to check lab provisioning if either field is empty.
+The row should show `netris` in `FABRIC-MANAGER` and `cudn_evpn` in `K8S-MANAGER`. Ask your instructor to check lab provisioning if either field differs.
 
 == Exercise 3: Register a bare-metal worker host
 

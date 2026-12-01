@@ -26,12 +26,20 @@
   ansible.builtin.shell: |
     set -euo pipefail
     vnet=$(osac --config {{ config_alice | quote }} get virtualnetwork default -o json)
-    network_class=$(jq -er '.spec.network_class | if type == "object" then .id // .name else . end' <<< "$vnet")
-    osac --config {{ config_admin | quote }} get networkclass |
-      awk -v expected="$network_class" '
-        ($3 == expected || $4 == expected) && $(NF-1) == "netris" && $NF == "cudn_evpn" { found=1 }
-        END { exit !found }
-      '
+    network_class=$(jq -er '
+      select(.metadata.name == "default")
+      | .spec.network_class
+      | if type == "object" then .id // .name else . end
+      | if . == null or . == "" then "netris" else . end
+    ' <<< "$vnet") || { echo 'Could not read the default virtual network' >&2; exit 1; }
+    class=$(osac --config {{ config_admin | quote }} get networkclass "$network_class" -o json) ||
+      { echo "Could not read network class $network_class" >&2; exit 1; }
+    jq -er --arg ref "$network_class" '
+      select(.id == $ref or .metadata.name == $ref)
+      | "Network class \(.metadata.name): fabric=\(.fabric_manager // "<unset>"), Kubernetes=\(.k8s_manager // "<unset>")"
+    ' <<< "$class" || { echo "Network class $network_class was not found" >&2; exit 1; }
+    jq -e '.fabric_manager == "netris" and .k8s_manager == "cudn_evpn"' <<< "$class" >/dev/null ||
+      { echo 'Expected fabric=netris and Kubernetes=cudn_evpn' >&2; exit 1; }
   args:
     executable: /bin/bash
   register: r_caas_network_class
