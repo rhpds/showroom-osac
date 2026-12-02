@@ -249,19 +249,25 @@
       register: r_catalog
       changed_when: false
 
-    - name: Check an existing catalog item before ordering
-      when: r_catalog.stdout | from_json | length > 0
+    # Module 4 provisions from a disk image, so the item has to carry the image
+    # provisioning template. Solve produces the end state, so replace an item
+    # that does not match rather than refusing to continue.
+    - name: Remove an existing catalog item that does not match
+      when:
+        - r_catalog.stdout | from_json | length > 0
+        - >-
+          not (catalog.get('published', false) | bool)
+          or catalog.get('template', {}).get('id', '') != bmaas_template
       vars:
         result: "{{ r_catalog.stdout | from_json }}"
         catalog: "{{ result if result is mapping else result | first }}"
-      ansible.builtin.assert:
-        that:
-          - catalog.get('published', false) | bool
-          - catalog.get('template', {}).get('id', '') == bmaas_template
-        fail_msg: Publish the existing catalog item with the expected BMaaS template before ordering.
+      ansible.builtin.command: >-
+        osac --config {{ config_admin }} delete baremetalinstancecatalogitem {{ bmaas_catalog_item }}
+      register: r_catalog_replaced
+      changed_when: true
 
     - name: Publish BMaaS catalog item if missing
-      when: r_catalog.stdout | from_json | length == 0
+      when: r_catalog.stdout | from_json | length == 0 or r_catalog_replaced is changed
       ansible.builtin.command: >-
         osac --config {{ config_admin }} create baremetalinstancecatalogitem
         --name {{ bmaas_catalog_item }} --title "Demo Bare Metal Host"
